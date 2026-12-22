@@ -4,24 +4,42 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build-apk:
-    name: Build Installable Android APK
+    name: Check, Build & Package APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: Build web app
+        run: npm run build
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -29,25 +47,26 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install dependencies
+      - name: Configure Android SDK & accept licenses
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Using sdkmanager at $SDKMANAGER"
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           else
-            npm install
+            echo "sdkmanager not found; relying on preinstalled SDK at $SDK_ROOT"
           fi
-
-      - name: TypeScript check
-        run: npm run lint
-
-      - name: Build web app
-        run: npm run build
 
       - name: Generate Capacitor Android project
         run: |
@@ -56,7 +75,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Copy app launcher icon into Android project
+      - name: Apply My Notes launcher icons & navy background
         run: |
           if [ -f public/pwa-512x512.png ]; then
             for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
@@ -67,17 +86,25 @@ jobs:
               cp public/pwa-maskable-512x512.png "$target/ic_launcher_foreground.png"
             done
           fi
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#1A2538</color>
+          </resources>
+          EOF
 
-      - name: Build debug APK (signed for direct Android install)
+      - name: Build installable debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Rename APK artifact
+      - name: Prepare APK artifact
         run: |
           mkdir -p apk-output
           cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/My-Notes-Android.apk
+          ls -lh apk-output/My-Notes-Android.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4

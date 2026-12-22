@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import {
   BookOpen,
+  Download,
   FilePlus2,
   FolderPlus,
   LogOut,
@@ -17,6 +18,8 @@ interface WorkspaceHeaderProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   userName: string;
+  isLocalMode?: boolean;
+  onBackupLibrary: () => void;
   onSignOut: () => void;
   onNewFolder: () => void;
   onNewDocument: () => void;
@@ -30,6 +33,8 @@ export function WorkspaceHeader({
   searchQuery,
   onSearchChange,
   userName,
+  isLocalMode = false,
+  onBackupLibrary,
   onSignOut,
   onNewFolder,
   onNewDocument,
@@ -192,13 +197,26 @@ export function WorkspaceHeader({
               {initials || 'R'}
             </button>
             {accountOpen && (
-              <div className="absolute right-0 mt-2 w-52 bg-white text-slate-800 rounded-xl shadow-lg border border-slate-200 py-1.5 z-50">
+              <div className="absolute right-0 mt-2 w-56 bg-white text-slate-800 rounded-xl shadow-lg border border-slate-200 py-1.5 z-50">
                 <div className="px-3.5 py-2 border-b border-slate-100">
-                  <p className="text-xs text-slate-500">Signed in as</p>
+                  <p className="text-xs text-slate-500">
+                    {isLocalMode ? 'Storage mode' : 'Signed in as'}
+                  </p>
                   <p className="text-sm font-medium text-slate-900 truncate">
-                    {userName || 'Reader'}
+                    {isLocalMode ? 'Offline on This Device' : userName || 'Reader'}
                   </p>
                 </div>
+                <button
+                  onClick={() => {
+                    setAccountOpen(false);
+                    onBackupLibrary();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors text-left"
+                >
+                  <Download className="w-4 h-4 shrink-0 text-slate-500" />
+                  <span>Backup Library (.json)</span>
+                </button>
+                <div className="my-1 border-t border-slate-100" />
                 <button
                   onClick={() => {
                     setAccountOpen(false);
@@ -207,7 +225,7 @@ export function WorkspaceHeader({
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-red-600 hover:bg-red-50 transition-colors text-left"
                 >
                   <LogOut className="w-4 h-4 shrink-0" />
-                  <span>Sign Out</span>
+                  <span>{isLocalMode ? 'Switch Mode' : 'Sign Out'}</span>
                 </button>
               </div>
             )}

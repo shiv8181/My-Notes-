@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   FileText,
@@ -30,6 +31,22 @@ import {
   togglePinDocument,
   togglePinFolder,
 } from './lib/storage';
+import {
+  exportLibraryBackupJson,
+  localCreateDocument,
+  localCreateFolder,
+  localDeleteDocument,
+  localDeleteFolderCascade,
+  localMoveDocument,
+  localMoveFolder,
+  localRenameFolder,
+  localSaveDocument,
+  localSeedStarter,
+  localTogglePinDocument,
+  localTogglePinFolder,
+  subscribeLocalDocuments,
+  subscribeLocalFolders,
+} from './lib/localDb';
 import type { DocFileType, Folder, NavTab, NoteDocument, NoteTemplate } from './types';
 import { formatRelativeDate } from './lib/sanitize';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -59,9 +76,20 @@ type ModalState =
   | { type: 'deleteFolder'; folder: Folder }
   | { type: 'deleteDoc'; doc: NoteDocument };
 
+const STORAGE_MODE_KEY = 'my-notes-storage-mode';
+
 function WorkspaceApp() {
+  const isNativeApp = Capacitor.isNativePlatform();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [localMode, setLocalMode] = useState<boolean>(() => {
+    if (isNativeApp) return true;
+    try {
+      return window.localStorage.getItem(STORAGE_MODE_KEY) === 'local';
+    } catch {
+      return false;
+    }
+  });
 
   const [folders, setFolders] = useState<Folder[]>([]);
   const [documents, setDocuments] = useState<NoteDocument[]>([]);
@@ -91,8 +119,12 @@ function WorkspaceApp() {
     }, 3000);
   }, []);
 
-  // Boot connection check + auth listener
+  // Boot connection check + auth listener (skipped in native Android APK offline mode)
   useEffect(() => {
+    if (localMode) {
+      setAuthReady(true);
+      return;
+    }
     void testConnection();
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
@@ -105,15 +137,57 @@ function WorkspaceApp() {
       }
     });
     return unsub;
-  }, []);
+  }, [localMode]);
 
-  // Ensure profile + live Firestore listeners gated strictly on authReady & uid
+  // Subscribe to local IndexedDB OR live Firestore listeners
   const uid = user?.uid ?? null;
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!authReady) return;
+    if (!localMode && !uid) return;
 
     setDataLoading(true);
     setLoadError(null);
+
+    const handleFoldersUpdate = (list: Folder[]) => {
+      setFolders(list);
+      // Auto-expand top 2 levels once on initial load to mirror the screenshot
+      if (!initializedExpandRef.current && list.length > 0) {
+        initializedExpandRef.current = true;
+        const autoExpand = new Set<string>();
+        const roots = list.filter((f) => !f.parentId);
+        for (const r of roots) {
+          autoExpand.add(r.id);
+          for (const child of list.filter((c) => c.parentId === r.id)) {
+            autoExpand.add(child.id);
+          }
+        }
+        setExpandedIds(autoExpand);
+      }
+    };
+
+    if (localMode) {
+      let foldersLoaded = false;
+      let docsLoaded = false;
+      const markReady = () => {
+        if (foldersLoaded && docsLoaded) setDataLoading(false);
+      };
+      const unsubFolders = subscribeLocalFolders((list) => {
+        handleFoldersUpdate(list);
+        foldersLoaded = true;
+        markReady();
+      });
+      const unsubDocs = subscribeLocalDocuments((list) => {
+        setDocuments(list);
+        docsLoaded = true;
+        markReady();
+      });
+      return () => {
+        unsubFolders();
+        unsubDocs();
+      };
+    }
+
+    if (!uid) return;
 
     void ensureUserProfile(uid, user?.displayName || 'Reader').catch(() => {
       // Handled inside ErrorBoundary or toast if needed
@@ -128,22 +202,9 @@ function WorkspaceApp() {
     const unsubFolders = subscribeFolders(
       uid,
       (list) => {
-        setFolders(list);
+        handleFoldersUpdate(list);
         foldersLoaded = true;
         markReady();
-        // Auto-expand top 2 levels once on initial load to mirror the screenshot
-        if (!initializedExpandRef.current && list.length > 0) {
-          initializedExpandRef.current = true;
-          const autoExpand = new Set<string>();
-          const roots = list.filter((f) => !f.parentId);
-          for (const r of roots) {
-            autoExpand.add(r.id);
-            for (const child of list.filter((c) => c.parentId === r.id)) {
-              autoExpand.add(child.id);
-            }
-          }
-          setExpandedIds(autoExpand);
-        }
       },
       (err) => {
         setLoadError(err.message);
@@ -168,7 +229,7 @@ function WorkspaceApp() {
       unsubFolders();
       unsubDocs();
     };
-  }, [authReady, uid, user?.displayName]);
+  }, [authReady, localMode, uid, user?.displayName]);
 
   const folderById = useMemo(
     () => new Map(folders.map((f) => [f.id, f])),
@@ -272,21 +333,24 @@ function WorkspaceApp() {
 
   const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !uid) return;
+    if (!file || (!localMode && !uid)) return;
     setImporting(true);
     try {
       const parsed = await importDocxFile(file);
       const targetFolder = pendingImportFolderRef.current;
-      const newDocId = await createNoteDocument(uid, {
+      const docInput = {
         folderId: targetFolder,
         title: parsed.title,
-        fileType: 'docx',
+        fileType: 'docx' as const,
         originalFileName: parsed.originalFileName,
         contentHtml: parsed.contentHtml,
         tags: ['Imported'],
         fontFamily: 'Source Serif 4',
         baseFontSize: 16,
-      });
+      };
+      const newDocId = localMode
+        ? await localCreateDocument(docInput)
+        : await createNoteDocument(uid!, docInput);
       if (targetFolder) {
         setExpandedIds((prev) => new Set(prev).add(targetFolder));
       }
@@ -300,12 +364,19 @@ function WorkspaceApp() {
   };
 
   const handleLoadStarter = async () => {
-    if (!uid) return;
+    if (!localMode && !uid) return;
     setSeeding(true);
     try {
-      const ids = await seedStarterFolders(uid);
-      await seedSampleDocuments(uid, ids.literaryTermsId, ids.voiceId);
-      setExpandedIds(new Set([ids.subjectsId, ids.litId, ids.gramId, ids.literaryTermsId, ids.voiceId]));
+      const ids = localMode
+        ? await localSeedStarter()
+        : await (async () => {
+            const seeded = await seedStarterFolders(uid!);
+            await seedSampleDocuments(uid!, seeded.literaryTermsId, seeded.voiceId);
+            return seeded;
+          })();
+      setExpandedIds(
+        new Set([ids.subjectsId, ids.litId, ids.gramId, ids.literaryTermsId, ids.voiceId]),
+      );
       setSelectedFolderId(ids.subjectsId);
       setActiveTab('folders');
       showNotice('Starter Literature & Grammar folders ready!');
@@ -315,13 +386,11 @@ function WorkspaceApp() {
   };
 
   const handleCreateFolderSubmit = async (parentId: string, name: string) => {
-    if (!uid) return;
+    if (!localMode && !uid) return;
     const siblingCount = folders.filter((f) => f.parentId === parentId).length;
-    const newId = await createFolder(uid, {
-      name,
-      parentId,
-      sortOrder: siblingCount,
-    });
+    const newId = localMode
+      ? await localCreateFolder({ name, parentId, sortOrder: siblingCount })
+      : await createFolder(uid!, { name, parentId, sortOrder: siblingCount });
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (parentId) next.add(parentId);
@@ -337,8 +406,8 @@ function WorkspaceApp() {
     fileType: DocFileType;
     template: NoteTemplate;
   }) => {
-    if (!uid) return;
-    const newId = await createNoteDocument(uid, {
+    if (!localMode && !uid) return;
+    const docInput = {
       folderId: payload.folderId,
       title: payload.title,
       fileType: payload.fileType,
@@ -347,7 +416,10 @@ function WorkspaceApp() {
       tags: payload.template.tags,
       fontFamily: payload.fileType === 'docx' ? 'Source Serif 4' : 'Plus Jakarta Sans',
       baseFontSize: 16,
-    });
+    };
+    const newId = localMode
+      ? await localCreateDocument(docInput)
+      : await createNoteDocument(uid!, docInput);
     if (payload.folderId) {
       setExpandedIds((prev) => new Set(prev).add(payload.folderId));
       setSelectedFolderId(payload.folderId);
@@ -369,11 +441,73 @@ function WorkspaceApp() {
         baseFontSize: number;
       },
     ) => {
+      if (localMode) {
+        await localSaveDocument(docId, patch);
+        return;
+      }
       if (!uid) return;
       await saveNoteDocument(uid, docId, patch);
     },
-    [uid],
+    [localMode, uid],
   );
+
+  const handlePinFolder = useCallback(
+    async (folder: Folder) => {
+      if (localMode) {
+        await localTogglePinFolder(folder);
+        return;
+      }
+      if (uid) await togglePinFolder(uid, folder);
+    },
+    [localMode, uid],
+  );
+
+  const handlePinDoc = useCallback(
+    async (docItem: NoteDocument) => {
+      if (localMode) {
+        await localTogglePinDocument(docItem);
+        return;
+      }
+      if (uid) await togglePinDocument(uid, docItem);
+    },
+    [localMode, uid],
+  );
+
+  const handleEnableLocalMode = () => {
+    try {
+      window.localStorage.setItem(STORAGE_MODE_KEY, 'local');
+    } catch {
+      // Ignore storage error
+    }
+    initializedExpandRef.current = false;
+    setLocalMode(true);
+  };
+
+  const handleSignOutOrSwitch = () => {
+    if (localMode) {
+      if (isNativeApp) {
+        showNotice('Offline device storage is active in the Android app.');
+        return;
+      }
+      try {
+        window.localStorage.removeItem(STORAGE_MODE_KEY);
+      } catch {
+        // Ignore
+      }
+      initializedExpandRef.current = false;
+      setFolders([]);
+      setDocuments([]);
+      setActiveDocId(null);
+      setLocalMode(false);
+      return;
+    }
+    void signOutUser();
+  };
+
+  const handleBackupLibrary = () => {
+    exportLibraryBackupJson(folders, documents);
+    showNotice('Backup file downloaded');
+  };
 
   // Loading auth screen
   if (!authReady) {
@@ -384,9 +518,9 @@ function WorkspaceApp() {
     );
   }
 
-  // Unauthenticated gate
-  if (!user) {
-    return <AuthGate />;
+  // Unauthenticated gate (only on web when not in local offline mode)
+  if (!localMode && !user) {
+    return <AuthGate onUseLocalDevice={handleEnableLocalMode} />;
   }
 
   // Surface any fatal Firestore listener error to ErrorBoundary
@@ -426,8 +560,10 @@ function WorkspaceApp() {
         onSelectTab={handleSelectTab}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        userName={user.displayName || 'Reader'}
-        onSignOut={() => void signOutUser()}
+        userName={localMode ? 'My Device' : user?.displayName || 'Reader'}
+        isLocalMode={localMode}
+        onBackupLibrary={handleBackupLibrary}
+        onSignOut={handleSignOutOrSwitch}
         onNewFolder={() => setModal({ type: 'createFolder', parentId: selectedFolderId })}
         onNewDocument={() =>
           setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'note' })
@@ -511,11 +647,11 @@ function WorkspaceApp() {
                   onImportDocx={triggerImportDocx}
                   onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
                   onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                  onTogglePinFolder={(folder) => void togglePinFolder(uid!, folder)}
+                  onTogglePinFolder={(folder) => void handlePinFolder(folder)}
                   onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
                   onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
                   onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                  onTogglePinDocument={(docItem) => void togglePinDocument(uid!, docItem)}
+                  onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
                   compact
                   showDocuments
                 />
@@ -627,7 +763,7 @@ function WorkspaceApp() {
               onBack={() => setActiveDocId(null)}
               onSave={handleSaveDocument}
               onMove={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
-              onTogglePin={(docItem) => void togglePinDocument(uid!, docItem)}
+              onTogglePin={(docItem) => void handlePinDoc(docItem)}
               onDelete={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
               focusMode={focusMode}
               onToggleFocusMode={() => setFocusMode((v) => !v)}
@@ -722,11 +858,11 @@ function WorkspaceApp() {
                       onImportDocx={triggerImportDocx}
                       onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
                       onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                      onTogglePinFolder={(folder) => void togglePinFolder(uid!, folder)}
+                      onTogglePinFolder={(folder) => void handlePinFolder(folder)}
                       onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
                       onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
                       onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                      onTogglePinDocument={(docItem) => void togglePinDocument(uid!, docItem)}
+                      onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
                       showDocuments
                     />
                   </div>
@@ -770,10 +906,10 @@ function WorkspaceApp() {
                     onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
                     onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
                     onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
-                    onTogglePinFolder={(folder) => void togglePinFolder(uid!, folder)}
+                    onTogglePinFolder={(folder) => void handlePinFolder(folder)}
                     onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
                     onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                    onTogglePinDocument={(docItem) => void togglePinDocument(uid!, docItem)}
+                    onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
                   />
                 )}
               </div>
@@ -810,7 +946,11 @@ function WorkspaceApp() {
           mode="rename"
           initialName={modal.folder.name}
           onSubmit={async (name) => {
-            await renameFolder(uid!, modal.folder, name);
+            if (localMode) {
+              await localRenameFolder(modal.folder, name);
+            } else {
+              await renameFolder(uid!, modal.folder, name);
+            }
             showNotice(`Renamed to “${name}”`);
           }}
           onClose={() => setModal(null)}
@@ -835,7 +975,11 @@ function WorkspaceApp() {
           currentParentId={modal.folder.parentId}
           folders={folders}
           onMove={async (targetParentId) => {
-            await moveFolder(uid!, modal.folder, targetParentId);
+            if (localMode) {
+              await localMoveFolder(modal.folder, targetParentId);
+            } else {
+              await moveFolder(uid!, modal.folder, targetParentId);
+            }
             if (targetParentId) {
               setExpandedIds((prev) => new Set(prev).add(targetParentId));
             }
@@ -853,7 +997,11 @@ function WorkspaceApp() {
           currentParentId={modal.doc.folderId}
           folders={folders}
           onMove={async (targetFolderId) => {
-            await moveNoteDocument(uid!, modal.doc.id, targetFolderId);
+            if (localMode) {
+              await localMoveDocument(modal.doc.id, targetFolderId);
+            } else {
+              await moveNoteDocument(uid!, modal.doc.id, targetFolderId);
+            }
             if (targetFolderId) {
               setExpandedIds((prev) => new Set(prev).add(targetFolderId));
             }
@@ -878,7 +1026,11 @@ function WorkspaceApp() {
               targetId,
               ...collectDescendantFolderIds(targetId, folders),
             ]);
-            await deleteFolderCascade(uid!, targetId, folders, documents);
+            if (localMode) {
+              await localDeleteFolderCascade(targetId, folders, documents);
+            } else {
+              await deleteFolderCascade(uid!, targetId, folders, documents);
+            }
             if (deletedIds.has(selectedFolderId)) {
               setSelectedFolderId(modal.folder.parentId || '');
             }
@@ -897,7 +1049,11 @@ function WorkspaceApp() {
           description="This document will be permanently removed from your library."
           confirmLabel="Delete Document"
           onConfirm={async () => {
-            await deleteNoteDocument(uid!, modal.doc.id);
+            if (localMode) {
+              await localDeleteDocument(modal.doc.id);
+            } else {
+              await deleteNoteDocument(uid!, modal.doc.id);
+            }
             if (activeDocId === modal.doc.id) setActiveDocId(null);
             showNotice('Document deleted');
           }}

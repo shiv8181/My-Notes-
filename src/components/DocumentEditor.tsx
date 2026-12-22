@@ -914,22 +914,10 @@ export function DocumentEditor({
           {/* Document metadata hairline row */}
           <div className="flex items-center justify-between gap-3 text-xs text-slate-400 pb-4 mb-5 border-b border-slate-100 no-print">
             <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const nextType: DocFileType = fileType === 'docx' ? 'note' : 'docx';
-                  setFileType(nextType);
-                  if (nextType === 'docx' && !originalFileName) {
-                    setOriginalFileName(`${title || 'Document'}.docx`);
-                  }
-                  scheduleAutoSave();
-                }}
-                className="inline-flex items-center gap-1.5 text-slate-500 hover:text-[#1D5FA7] transition-colors whitespace-nowrap"
-                title="Switch between Note and Word .docx format"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>{fileType === 'docx' ? 'Word Document (.docx)' : 'Study Note'}</span>
-              </button>
+              <span className="inline-flex items-center gap-1.5 text-slate-500 whitespace-nowrap">
+                <FileText className="w-3.5 h-3.5 text-[#1D5FA7]" />
+                <span>Word Document (.docx)</span>
+              </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums whitespace-nowrap">{wordCount} words</span>
               <span aria-hidden="true" className="hidden sm:inline">

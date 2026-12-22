@@ -169,7 +169,7 @@ export function WorkspaceHeader({
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm hover:bg-slate-50 transition-colors text-left"
                 >
                   <FilePlus2 className="w-4 h-4 text-[#1D5FA7] shrink-0" />
-                  <span>New Note / .docx</span>
+                  <span>New .docx File</span>
                 </button>
                 <div className="my-1 border-t border-slate-100" />
                 <button

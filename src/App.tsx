@@ -566,7 +566,7 @@ function WorkspaceApp() {
         onSignOut={handleSignOutOrSwitch}
         onNewFolder={() => setModal({ type: 'createFolder', parentId: selectedFolderId })}
         onNewDocument={() =>
-          setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'note' })
+          setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'docx' })
         }
         onImportDocx={() => triggerImportDocx(selectedFolderId)}
         isEditorOpen={Boolean(activeDoc)}
@@ -641,7 +641,7 @@ function WorkspaceApp() {
                   onCreateSubfolder={(parentId) =>
                     setModal({ type: 'createFolder', parentId })
                   }
-                  onCreateDocument={(folderId, fileType = 'note') =>
+                  onCreateDocument={(folderId, fileType = 'docx') =>
                     setModal({ type: 'createDoc', folderId, fileType })
                   }
                   onImportDocx={triggerImportDocx}
@@ -780,7 +780,7 @@ function WorkspaceApp() {
               onOpenFolder={handleSelectFolder}
               onOpenDocument={handleOpenDocument}
               onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
-              onNewDocument={(folderId, fileType = 'note') =>
+              onNewDocument={(folderId, fileType = 'docx') =>
                 setModal({ type: 'createDoc', folderId, fileType })
               }
               onImportDocx={triggerImportDocx}
@@ -813,7 +813,7 @@ function WorkspaceApp() {
                       onOpenFolder={handleSelectFolder}
                       onOpenDocument={handleOpenDocument}
                       onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
-                      onNewDocument={(folderId, fileType = 'note') =>
+                      onNewDocument={(folderId, fileType = 'docx') =>
                         setModal({ type: 'createDoc', folderId, fileType })
                       }
                       onImportDocx={triggerImportDocx}
@@ -852,7 +852,7 @@ function WorkspaceApp() {
                       onCreateSubfolder={(parentId) =>
                         setModal({ type: 'createFolder', parentId })
                       }
-                      onCreateDocument={(folderId, fileType = 'note') =>
+                      onCreateDocument={(folderId, fileType = 'docx') =>
                         setModal({ type: 'createDoc', folderId, fileType })
                       }
                       onImportDocx={triggerImportDocx}
@@ -878,7 +878,7 @@ function WorkspaceApp() {
                     onOpenFolder={handleSelectFolder}
                     onOpenDocument={handleOpenDocument}
                     onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
-                    onNewDocument={(folderId, fileType = 'note') =>
+                    onNewDocument={(folderId, fileType = 'docx') =>
                       setModal({ type: 'createDoc', folderId, fileType })
                     }
                     onImportDocx={triggerImportDocx}
@@ -899,7 +899,7 @@ function WorkspaceApp() {
                     onCreateSubfolder={(parentId) =>
                       setModal({ type: 'createFolder', parentId })
                     }
-                    onCreateDocument={(folderId, fileType = 'note') =>
+                    onCreateDocument={(folderId, fileType = 'docx') =>
                       setModal({ type: 'createDoc', folderId, fileType })
                     }
                     onImportDocx={triggerImportDocx}

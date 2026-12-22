@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo } from 'react';
 import {
   FileText,
   Folder as FolderIcon,
-  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -179,14 +178,11 @@ interface CreateDocumentModalProps {
 export function CreateDocumentModal({
   folders,
   initialFolderId,
-  initialFileType = 'note',
   onSubmit,
   onClose,
 }: CreateDocumentModalProps) {
   const [title, setTitle] = useState('');
-  const [fileType, setFileType] = useState<DocFileType>(initialFileType);
   const [folderId, setFolderId] = useState(initialFolderId);
-  const [templateId, setTemplateId] = useState<string>('blank');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -215,11 +211,15 @@ export function CreateDocumentModal({
       setError('Please enter a document title.');
       return;
     }
-    const template = NOTE_TEMPLATES.find((t) => t.id === templateId) || NOTE_TEMPLATES[0];
     setSubmitting(true);
     setError('');
     try {
-      await onSubmit({ title: trimmed, folderId, fileType, template });
+      await onSubmit({
+        title: trimmed,
+        folderId,
+        fileType: 'docx',
+        template: NOTE_TEMPLATES[0],
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create document.');
@@ -229,41 +229,13 @@ export function CreateDocumentModal({
   };
 
   return (
-    <ModalShell title="Create Document" onClose={onClose} maxWidthClass="max-w-lg">
+    <ModalShell title="New Word Document (.docx)" onClose={onClose} maxWidthClass="max-w-md">
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* Format selector */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setFileType('note')}
-            className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl border text-left transition-colors ${
-              fileType === 'note'
-                ? 'border-[#1A2538] bg-[#EEF2F7] text-[#131C2B]'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <StickyNote className="w-4.5 h-4.5 shrink-0 text-slate-700" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold leading-tight">Study Note</p>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">Rich-text page</p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFileType('docx')}
-            className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl border text-left transition-colors ${
-              fileType === 'docx'
-                ? 'border-[#1D5FA7] bg-[#EBF2FA] text-[#131C2B]'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <FileText className="w-4.5 h-4.5 shrink-0 text-[#1D5FA7]" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold leading-tight">Word (.docx)</p>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">Exportable docx</p>
-            </div>
-          </button>
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#EBF2FA] border border-[#1D5FA7]/20 text-[#131C2B]">
+          <FileText className="w-4.5 h-4.5 shrink-0 text-[#1D5FA7]" />
+          <p className="text-xs text-slate-700">
+            Creates an editable <span className="font-mono font-medium text-[#1D5FA7]">.docx</span> file saved directly in your selected folder.
+          </p>
         </div>
 
         {/* Title */}
@@ -272,7 +244,7 @@ export function CreateDocumentModal({
             htmlFor="doc-title-input"
             className="block text-sm font-medium text-slate-700 mb-1.5"
           >
-            Document title
+            File name
           </label>
           <input
             id="doc-title-input"
@@ -281,11 +253,7 @@ export function CreateDocumentModal({
             onChange={(e) => setTitle(e.target.value)}
             maxLength={LIMITS.DOC_TITLE_MAX}
             autoFocus
-            placeholder={
-              fileType === 'docx'
-                ? 'e.g., Active and Passive Voice Notes'
-                : 'e.g., Romantic Era Key Poets'
-            }
+            placeholder="e.g., Active and Passive Voice Notes"
             className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[#1A2538]"
           />
         </div>
@@ -313,30 +281,6 @@ export function CreateDocumentModal({
           </select>
         </div>
 
-        {/* Template selector */}
-        <div>
-          <p className="text-sm font-medium text-slate-700 mb-1.5">Starter layout</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {NOTE_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => setTemplateId(tpl.id)}
-                className={`p-2.5 rounded-lg border text-left transition-colors ${
-                  templateId === tpl.id
-                    ? 'border-[#1A2538] bg-slate-50'
-                    : 'border-slate-200 hover:bg-slate-50/70'
-                }`}
-              >
-                <p className="text-xs font-semibold text-slate-900">{tpl.label}</p>
-                <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                  {tpl.description}
-                </p>
-              </button>
-            ))}
-          </div>
-        </div>
-
         {error && <p className="text-xs text-red-600">{error}</p>}
 
         <div className="flex items-center justify-end gap-2 pt-2">
@@ -352,7 +296,7 @@ export function CreateDocumentModal({
             disabled={submitting}
             className="px-4 py-2 rounded-lg bg-[#1A2538] text-white text-sm font-medium hover:bg-[#23324A] disabled:opacity-60 transition-colors"
           >
-            {submitting ? 'Creating...' : fileType === 'docx' ? 'Create .docx' : 'Create Note'}
+            {submitting ? 'Creating...' : 'Create .docx'}
           </button>
         </div>
       </form>

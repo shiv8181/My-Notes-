@@ -116,14 +116,6 @@ export function FolderContentsView({
           </button>
           <button
             type="button"
-            onClick={() => onCreateDocument(currentId, 'note')}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            <StickyNote className="w-4 h-4 text-slate-600" />
-            <span>New Note</span>
-          </button>
-          <button
-            type="button"
             onClick={() => onCreateDocument(currentId, 'docx')}
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#1D5FA7]/25 bg-[#EBF2FA] text-xs sm:text-sm font-medium text-[#1D5FA7] hover:bg-[#DCE8F6] transition-colors whitespace-nowrap"
           >

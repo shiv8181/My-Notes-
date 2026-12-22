@@ -1,0 +1,219 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type DocFileType = 'note' | 'docx';
+export type NavTab = 'home' | 'folders' | 'tags' | 'recent';
+
+// Synchronized verbatim with firebase-blueprint.json & firestore.rules
+export const LIMITS = {
+  ID_MAX: 128,
+  ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
+  DISPLAY_NAME_MAX: 100,
+  FOLDER_NAME_MAX: 100,
+  SORT_ORDER_MAX: 10000,
+  DOC_TITLE_MAX: 200,
+  FILE_NAME_MAX: 255,
+  CONTENT_HTML_MAX: 500000,
+  EXCERPT_MAX: 280,
+  TAGS_MAX_COUNT: 10,
+  TAG_MAX_LEN: 32,
+  FONT_FAMILY_MAX: 64,
+  FONT_SIZE_MIN: 10,
+  FONT_SIZE_MAX: 48,
+  WORD_COUNT_MAX: 200000,
+} as const;
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  createdAt?: Timestamp | Date | null;
+  updatedAt?: Timestamp | Date | null;
+}
+
+export interface Folder {
+  id: string;
+  ownerId: string;
+  name: string;
+  parentId: string; // "" for root-level folders
+  sortOrder: number;
+  isPinned: boolean;
+  createdAt?: Timestamp | Date | null;
+  updatedAt?: Timestamp | Date | null;
+}
+
+export interface NoteDocument {
+  id: string;
+  ownerId: string;
+  folderId: string; // "" for root-level documents
+  title: string;
+  fileType: DocFileType;
+  originalFileName: string;
+  contentHtml: string;
+  excerpt: string;
+  tags: string[];
+  fontFamily: string;
+  baseFontSize: number;
+  wordCount: number;
+  isPinned: boolean;
+  createdAt?: Timestamp | Date | null;
+  updatedAt?: Timestamp | Date | null;
+}
+
+export interface FontOption {
+  label: string;
+  value: string;
+  previewClass: string;
+  docxName: string;
+}
+
+export const EDITOR_FONTS: FontOption[] = [
+  {
+    label: 'Source Serif',
+    value: 'Source Serif 4',
+    previewClass: 'font-serif',
+    docxName: 'Georgia',
+  },
+  {
+    label: 'Plus Jakarta',
+    value: 'Plus Jakarta Sans',
+    previewClass: 'font-sans',
+    docxName: 'Calibri',
+  },
+  {
+    label: 'Lora Classic',
+    value: 'Lora',
+    previewClass: 'font-serif',
+    docxName: 'Book Antiqua',
+  },
+  {
+    label: 'Georgia',
+    value: 'Georgia',
+    previewClass: 'font-serif',
+    docxName: 'Georgia',
+  },
+  {
+    label: 'Times New Roman',
+    value: 'Times New Roman',
+    previewClass: 'font-serif',
+    docxName: 'Times New Roman',
+  },
+  {
+    label: 'IBM Plex Mono',
+    value: 'IBM Plex Mono',
+    previewClass: 'font-mono',
+    docxName: 'Consolas',
+  },
+];
+
+export const FONT_SIZE_PRESETS = [
+  11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36, 42, 48,
+];
+
+export interface NoteTemplate {
+  id: string;
+  label: string;
+  description: string;
+  fileType: DocFileType;
+  tags: string[];
+  html: string;
+}
+
+export const NOTE_TEMPLATES: NoteTemplate[] = [
+  {
+    id: 'blank',
+    label: 'Blank Document',
+    description: 'Start writing freely from an empty page.',
+    fileType: 'note',
+    tags: [],
+    html: '<p></p>',
+  },
+  {
+    id: 'grammar-rule',
+    label: 'Grammar Rule Sheet',
+    description: 'Structured rule summary with comparison table.',
+    fileType: 'docx',
+    tags: ['Grammar', 'Rules'],
+    html: `<h1>Grammar Topic Title</h1>
+<p><strong>Core Rule:</strong> Write a clear one-sentence definition explaining when and how this rule applies.</p>
+<h2>Structure &amp; Formula</h2>
+<blockquote>Subject + Verb + Object &nbsp;|&nbsp; Passive: Object + Helping Verb + V3 + by + Subject</blockquote>
+<h2>Examples Comparison</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Active / Direct</th>
+      <th>Passive / Indirect</th>
+      <th>Key Change</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>She writes a poem.</td>
+      <td>A poem is written by her.</td>
+      <td>Verb shifts to is + V3</td>
+    </tr>
+    <tr>
+      <td>They completed the essay.</td>
+      <td>The essay was completed by them.</td>
+      <td>Past tense takes was + V3</td>
+    </tr>
+  </tbody>
+</table>
+<h2>Common Exceptions</h2>
+<ul>
+  <li>Note irregular verb forms or special pronouns here.</li>
+  <li>Add tricky exam questions to remember.</li>
+</ul>`,
+  },
+  {
+    id: 'literary-term',
+    label: 'Literary Term Analysis',
+    description: 'Definition, origin, literary examples, and exam notes.',
+    fileType: 'docx',
+    tags: ['Literature', 'Terms'],
+    html: `<h1>Literary Term Name</h1>
+<p><strong>Definition:</strong> Concise explanation of the literary device and its effect on readers.</p>
+<p><strong>Origin / Etymology:</strong> Greek, Latin, or historical period when it gained prominence.</p>
+<h2>Classic Examples</h2>
+<blockquote>“Quote a memorable verse or prose line here and explain how the device works.”</blockquote>
+<ul>
+  <li><strong>Example 1:</strong> Author — Work Title (Year)</li>
+  <li><strong>Example 2:</strong> Author — Work Title (Year)</li>
+</ul>
+<h2>Difference from Related Terms</h2>
+<p>Clarify how this term differs from commonly confused devices.</p>`,
+  },
+  {
+    id: 'poet-works',
+    label: 'Poet & Major Works',
+    description: 'Biography, literary era, themes, and key publications.',
+    fileType: 'note',
+    tags: ['Literature', 'Authors'],
+    html: `<h1>Author / Poet Name</h1>
+<p><strong>Literary Period:</strong> Romantic / Victorian / Modernist / Elizabethan</p>
+<p><strong>Lifespan:</strong> Year – Year</p>
+<h2>Major Works</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Title</th>
+      <th>Year</th>
+      <th>Genre / Form</th>
+      <th>Central Theme</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Work Title</td>
+      <td>Year</td>
+      <td>Poem / Novel / Play</td>
+      <td>Key idea</td>
+    </tr>
+  </tbody>
+</table>
+<h2>Signature Style &amp; Themes</h2>
+<ul>
+  <li>Characteristic imagery, meter, or narrative voice.</li>
+  <li>Famous quotes or critical remarks.</li>
+</ul>`,
+  },
+];

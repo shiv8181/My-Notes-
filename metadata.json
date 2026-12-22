@@ -1,0 +1,6 @@
+{
+  "name": "My Notes",
+  "description": "Organize English Literature and Grammar notes into unlimited nested folders and subfolders, with rich-text editing and full .docx import, editing, and export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

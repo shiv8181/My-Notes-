@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal non-PII user workspace profile record owned exclusively by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "User display name shown in the workspace header."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Hierarchical section or subfolder owned by a user for organizing Literature, Grammar, and study documents.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique folder document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the folder or subfolder."
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Parent folder ID, or empty string for top-level root folders."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Numeric ordering index within sibling folders (0..10000)."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the folder is pinned to the top of Home."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the folder was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the folder was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "parentId",
+        "sortOrder",
+        "isPinned",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NoteDocument": {
+      "title": "NoteDocument",
+      "description": "Rich-text note or imported/created DOCX document stored inside a folder or at root.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Containing folder ID, or empty string for root-level documents."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Document title."
+        },
+        "fileType": {
+          "type": "string",
+          "enum": ["note", "docx"],
+          "description": "Whether the document is a rich-text note or a Word (.docx) document."
+        },
+        "originalFileName": {
+          "type": "string",
+          "maxLength": 255,
+          "description": "Original filename for imported or exported .docx files."
+        },
+        "contentHtml": {
+          "type": "string",
+          "maxLength": 500000,
+          "description": "Sanitized HTML body content of the document."
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Plain-text preview excerpt for lists and search."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded list of up to 10 short topic tags (e.g., Poetry, Rules, Exam)."
+        },
+        "fontFamily": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Default editor font family preference for this document."
+        },
+        "baseFontSize": {
+          "type": "number",
+          "description": "Default base font size in pixels (10..48) for reading and editing."
+        },
+        "wordCount": {
+          "type": "number",
+          "description": "Computed word count (0..200000)."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the document is pinned to quick access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "folderId",
+        "title",
+        "fileType",
+        "originalFileName",
+        "contentHtml",
+        "excerpt",
+        "tags",
+        "fontFamily",
+        "baseFontSize",
+        "wordCount",
+        "isPinned",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only minimal workspace profile (no PII email/phone stored)."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Nested folders and subfolders belonging to a single user."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/NoteDocument" },
+      "description": "Rich-text notes and .docx documents belonging to a single user."
+    }
+  }
+}

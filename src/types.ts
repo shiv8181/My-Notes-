@@ -108,6 +108,53 @@ export const FONT_SIZE_PRESETS = [
   11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36, 42, 48,
 ];
 
+export type MarginPresetId = 'narrow' | 'normal' | 'wide' | 'custom';
+
+export interface PageMargins {
+  preset: MarginPresetId;
+  topBottomPx: number;
+  leftRightPx: number;
+}
+
+export const MARGIN_PRESETS: Record<
+  Exclude<MarginPresetId, 'custom'>,
+  { label: string; description: string; topBottomPx: number; leftRightPx: number }
+> = {
+  narrow: {
+    label: 'Narrow',
+    description: '0.5 in · More text per page',
+    topBottomPx: 24,
+    leftRightPx: 20,
+  },
+  normal: {
+    label: 'Normal',
+    description: '0.8 in · Balanced reading',
+    topBottomPx: 40,
+    leftRightPx: 40,
+  },
+  wide: {
+    label: 'Wide',
+    description: '1.2 in · Classic book margin',
+    topBottomPx: 56,
+    leftRightPx: 68,
+  },
+};
+
+export const DEFAULT_PAGE_MARGINS: PageMargins = {
+  preset: 'normal',
+  topBottomPx: 40,
+  leftRightPx: 40,
+};
+
+export type StorageLocationMode = 'internal' | 'android-documents' | 'android-external' | 'directory-picker';
+
+export interface StorageLocationConfig {
+  mode: StorageLocationMode;
+  folderName: string;
+  displayLabel: string;
+  setupDone: boolean;
+}
+
 export interface NoteTemplate {
   id: string;
   label: string;

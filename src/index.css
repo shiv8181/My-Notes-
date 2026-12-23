@@ -173,23 +173,34 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Clean print layout for Save as PDF */
+/* Clean print layout for Save as PDF & printing */
 @media print {
+  html,
+  body,
+  #root,
+  .app-shell,
+  .app-shell > div,
+  main {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    position: static !important;
+    display: block !important;
+    background: #FFFFFF !important;
+  }
   header,
   aside,
   nav,
   .no-print {
     display: none !important;
   }
-  body {
-    background: #FFFFFF !important;
-  }
   .print-paper {
     box-shadow: none !important;
     border: none !important;
+    border-radius: 0 !important;
     margin: 0 !important;
-    padding: 0 !important;
     max-width: 100% !important;
+    min-height: 0 !important;
   }
 }
 

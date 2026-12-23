@@ -25,6 +25,7 @@ import {
   RemoveFormatting,
   Save,
   Search,
+  SlidersHorizontal,
   Strikethrough,
   Table2,
   Tag,
@@ -37,15 +38,23 @@ import {
   EDITOR_FONTS,
   FONT_SIZE_PRESETS,
   LIMITS,
+  MARGIN_PRESETS,
   type DocFileType,
+  type MarginPresetId,
   type NoteDocument,
+  type PageMargins,
+  type StorageLocationConfig,
 } from '../types';
-import { exportDocumentToDocx } from '../lib/docxService';
+import { exportOrSaveDocx, printDocumentCleanly } from '../lib/fileSync';
 import { computeWordCount, normalizeTags, sanitizeHtml } from '../lib/sanitize';
 
 interface DocumentEditorProps {
   documentItem: NoteDocument;
   folderPathLabel: string;
+  folderSegments: string[];
+  storageConfig: StorageLocationConfig;
+  pageMargins: PageMargins;
+  onChangeMargins: (margins: PageMargins) => void;
   onBack: () => void;
   onSave: (
     docId: string,
@@ -89,6 +98,10 @@ const HIGHLIGHT_COLORS = [
 export function DocumentEditor({
   documentItem,
   folderPathLabel,
+  folderSegments,
+  storageConfig,
+  pageMargins,
+  onChangeMargins,
   onBack,
   onSave,
   onMove,
@@ -98,7 +111,7 @@ export function DocumentEditor({
   onToggleFocusMode,
 }: DocumentEditorProps) {
   const [title, setTitle] = useState(documentItem.title);
-  const [fileType, setFileType] = useState<DocFileType>(documentItem.fileType);
+  const fileType: DocFileType = 'docx';
   const [originalFileName, setOriginalFileName] = useState(documentItem.originalFileName);
   const [fontFamily, setFontFamily] = useState(documentItem.fontFamily || 'Source Serif 4');
   const [baseFontSize, setBaseFontSize] = useState(documentItem.baseFontSize || 16);
@@ -108,12 +121,14 @@ export function DocumentEditor({
   const [wordCount, setWordCount] = useState(documentItem.wordCount || 0);
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
   const [exporting, setExporting] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Popovers inside toolbar
   const [showTextColors, setShowTextColors] = useState(false);
   const [showHighlights, setShowHighlights] = useState(false);
   const [showTablePicker, setShowTablePicker] = useState(false);
+  const [showMarginsPopover, setShowMarginsPopover] = useState(false);
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
   const [showFindBar, setShowFindBar] = useState(false);
@@ -139,7 +154,6 @@ export function DocumentEditor({
     if (docIdRef.current !== documentItem.id) {
       docIdRef.current = documentItem.id;
       setTitle(documentItem.title);
-      setFileType(documentItem.fileType);
       setOriginalFileName(documentItem.originalFileName);
       setFontFamily(documentItem.fontFamily || 'Source Serif 4');
       setBaseFontSize(documentItem.baseFontSize || 16);
@@ -169,6 +183,7 @@ export function DocumentEditor({
         setShowTextColors(false);
         setShowHighlights(false);
         setShowTablePicker(false);
+        setShowMarginsPopover(false);
       }
     };
     document.addEventListener('mousedown', onDocDown);
@@ -385,19 +400,49 @@ export function DocumentEditor({
     setExporting(true);
     try {
       await persistNow();
-      const savedName = await exportDocumentToDocx({
+      const message = await exportOrSaveDocx(storageConfig, folderSegments, {
         title: title.trim() || 'Untitled Document',
         originalFileName: originalFileName || title,
         contentHtml: editorRef.current?.innerHTML ?? latestHtmlRef.current,
         fontFamily,
         baseFontSize,
+        margins: pageMargins,
       });
-      flashToast(`Downloaded ${savedName}`);
+      flashToast(message);
     } catch (err) {
       flashToast(err instanceof Error ? err.message : 'Export failed.');
     } finally {
       setExporting(false);
     }
+  };
+
+  const handlePrint = async () => {
+    setPrinting(true);
+    try {
+      await persistNow();
+      const message = await printDocumentCleanly(storageConfig, folderSegments, {
+        title: title.trim() || 'Untitled Document',
+        originalFileName: originalFileName || title,
+        contentHtml: editorRef.current?.innerHTML ?? latestHtmlRef.current,
+        fontFamily,
+        baseFontSize,
+        margins: pageMargins,
+      });
+      flashToast(message);
+    } catch (err) {
+      flashToast(err instanceof Error ? err.message : 'Could not open print view.');
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const applyMarginPreset = (preset: Exclude<MarginPresetId, 'custom'>) => {
+    const p = MARGIN_PRESETS[preset];
+    onChangeMargins({
+      preset,
+      topBottomPx: p.topBottomPx,
+      leftRightPx: p.leftRightPx,
+    });
   };
 
   const handleReplaceAll = () => {
@@ -528,9 +573,11 @@ export function DocumentEditor({
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => void handlePrint()}
+            disabled={printing}
             title="Print or save as PDF"
-            className="hidden sm:flex w-8 h-8 rounded-lg items-center justify-center text-slate-500 hover:bg-slate-100 transition-colors"
+            aria-label="Print document"
+            className="flex w-8 h-8 rounded-lg items-center justify-center text-slate-500 hover:bg-slate-100 transition-colors disabled:opacity-50"
           >
             <Printer className="w-4 h-4" />
           </button>
@@ -830,6 +877,96 @@ export function DocumentEditor({
         >
           <Search className="w-4 h-4" />
         </ToolbarBtn>
+
+        {/* Page Margins popover */}
+        <div className="relative shrink-0">
+          <ToolbarBtn
+            label="Page margins"
+            active={showMarginsPopover}
+            onClick={() => {
+              setShowTextColors(false);
+              setShowHighlights(false);
+              setShowTablePicker(false);
+              setShowMarginsPopover((o) => !o);
+            }}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </ToolbarBtn>
+          {showMarginsPopover && (
+            <div className="absolute right-0 top-9 w-64 p-3.5 bg-white rounded-xl border border-slate-200 shadow-lg z-40 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-[#131C2B]">Page Margins</p>
+                <span className="text-[10px] text-slate-400 tabular-nums">
+                  {pageMargins.topBottomPx} / {pageMargins.leftRightPx}px
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['narrow', 'normal', 'wide'] as const).map((key) => {
+                  const preset = MARGIN_PRESETS[key];
+                  const active = pageMargins.preset === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => applyMarginPreset(key)}
+                      className={`h-8 rounded-lg border text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-[#1A2538] bg-[#EEF2F7] text-[#131C2B]'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="space-y-2.5 pt-0.5">
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>Top &amp; Bottom</span>
+                    <span className="font-semibold tabular-nums">{pageMargins.topBottomPx}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={96}
+                    step={2}
+                    value={pageMargins.topBottomPx}
+                    onChange={(e) =>
+                      onChangeMargins({
+                        ...pageMargins,
+                        preset: 'custom',
+                        topBottomPx: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#1A2538]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>Left &amp; Right</span>
+                    <span className="font-semibold tabular-nums">{pageMargins.leftRightPx}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={96}
+                    step={2}
+                    value={pageMargins.leftRightPx}
+                    onChange={(e) =>
+                      onChangeMargins({
+                        ...pageMargins,
+                        preset: 'custom',
+                        leftRightPx: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#1A2538]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Find & Replace bar */}
@@ -910,7 +1047,15 @@ export function DocumentEditor({
 
       {/* Scrollable Paper Canvas */}
       <div className="flex-1 overflow-y-auto thin-scroll px-3 sm:px-6 py-5 sm:py-8 pb-24 lg:pb-12">
-        <article className="print-paper max-w-[820px] mx-auto bg-white border border-slate-200/90 rounded-2xl shadow-sm px-6 sm:px-12 py-8 sm:py-11 min-h-[540px] flex flex-col">
+        <article
+          className="print-paper max-w-[820px] mx-auto bg-white border border-slate-200/90 rounded-2xl shadow-sm min-h-[540px] flex flex-col transition-[padding] duration-150"
+          style={{
+            paddingTop: `${pageMargins.topBottomPx}px`,
+            paddingBottom: `${pageMargins.topBottomPx}px`,
+            paddingLeft: `${pageMargins.leftRightPx}px`,
+            paddingRight: `${pageMargins.leftRightPx}px`,
+          }}
+        >
           {/* Document metadata hairline row */}
           <div className="flex items-center justify-between gap-3 text-xs text-slate-400 pb-4 mb-5 border-b border-slate-100 no-print">
             <div className="flex items-center gap-2 min-w-0">

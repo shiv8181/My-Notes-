@@ -1,5 +1,5 @@
-import type { DocFileType, Folder, NoteDocument } from '../types';
-import { LIMITS } from '../types';
+import type { DocFileType, Folder, NoteDocument, PageMargins } from '../types';
+import { DEFAULT_PAGE_MARGINS, LIMITS } from '../types';
 import {
   computeExcerpt,
   computeWordCount,
@@ -10,10 +10,12 @@ import {
 } from './sanitize';
 
 const DB_NAME = 'my-notes-local-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_FOLDERS = 'folders';
 const STORE_DOCS = 'documents';
+const STORE_META = 'meta';
 const LOCAL_OWNER_ID = 'local-device';
+const PAGE_MARGINS_KEY = 'my-notes-page-margins';
 
 type Listener<T> = (items: T[]) => void;
 
@@ -34,11 +36,82 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_DOCS)) {
         db.createObjectStore(STORE_DOCS, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Failed to open local database'));
   });
   return dbPromise;
+}
+
+export async function saveMeta<T>(key: string, value: T): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readwrite');
+    tx.objectStore(STORE_META).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to save setting'));
+  });
+}
+
+export async function loadMeta<T>(key: string): Promise<T | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readonly');
+    const req = tx.objectStore(STORE_META).get(key);
+    req.onsuccess = () => resolve((req.result ?? null) as T | null);
+    req.onerror = () => reject(req.error || new Error('Failed to read setting'));
+  });
+}
+
+export function loadPageMargins(): PageMargins {
+  try {
+    const raw = window.localStorage.getItem(PAGE_MARGINS_KEY);
+    if (!raw) return DEFAULT_PAGE_MARGINS;
+    const parsed = JSON.parse(raw) as Partial<PageMargins>;
+    const topBottomPx = Math.max(8, Math.min(96, Math.round(Number(parsed.topBottomPx) || 40)));
+    const leftRightPx = Math.max(8, Math.min(96, Math.round(Number(parsed.leftRightPx) || 40)));
+    const preset =
+      parsed.preset === 'narrow' ||
+      parsed.preset === 'normal' ||
+      parsed.preset === 'wide' ||
+      parsed.preset === 'custom'
+        ? parsed.preset
+        : 'custom';
+    return { preset, topBottomPx, leftRightPx };
+  } catch {
+    return DEFAULT_PAGE_MARGINS;
+  }
+}
+
+export function savePageMargins(margins: PageMargins): void {
+  try {
+    window.localStorage.setItem(PAGE_MARGINS_KEY, JSON.stringify(margins));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function collectLocalDescendantFolderIds(
+  folderId: string,
+  allFolders: Folder[],
+): string[] {
+  const result: string[] = [];
+  const queue = [folderId];
+  const seen = new Set<string>([folderId]);
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const f of allFolders) {
+      if (f.parentId === current && !seen.has(f.id)) {
+        seen.add(f.id);
+        result.push(f.id);
+        queue.push(f.id);
+      }
+    }
+  }
+  return result;
 }
 
 async function getAll<T>(storeName: string): Promise<T[]> {
@@ -459,3 +532,80 @@ export function exportLibraryBackupJson(folders: Folder[], documents: NoteDocume
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export async function restoreLibraryFromBackupJson(
+  file: File,
+): Promise<{ foldersCount: number; documentsCount: number }> {
+  const text = await file.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('Selected file is not a valid JSON backup.');
+  }
+
+  const data = parsed as { folders?: unknown[]; documents?: unknown[] };
+  if (!Array.isArray(data?.folders) || !Array.isArray(data?.documents)) {
+    throw new Error('This backup file is missing folders or documents data.');
+  }
+
+  const now = new Date();
+  const folderRecords: Folder[] = [];
+  for (const raw of data.folders) {
+    const f = raw as Partial<Folder>;
+    if (!f || typeof f.id !== 'string' || typeof f.name !== 'string') continue;
+    folderRecords.push({
+      id: f.id.slice(0, LIMITS.ID_MAX),
+      ownerId: LOCAL_OWNER_ID,
+      name: f.name.trim().slice(0, LIMITS.FOLDER_NAME_MAX) || 'Untitled Folder',
+      parentId: typeof f.parentId === 'string' ? f.parentId.trim() : '',
+      sortOrder:
+        typeof f.sortOrder === 'number' && Number.isFinite(f.sortOrder)
+          ? Math.max(0, Math.min(LIMITS.SORT_ORDER_MAX, Math.round(f.sortOrder)))
+          : 0,
+      isPinned: Boolean(f.isPinned),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const docRecords: NoteDocument[] = [];
+  for (const raw of data.documents) {
+    const d = raw as Partial<NoteDocument>;
+    if (!d || typeof d.id !== 'string' || typeof d.title !== 'string') continue;
+    const title = d.title.trim().slice(0, LIMITS.DOC_TITLE_MAX) || 'Untitled Document';
+    const contentHtml = sanitizeHtml(typeof d.contentHtml === 'string' ? d.contentHtml : '<p></p>');
+    docRecords.push({
+      id: d.id.slice(0, LIMITS.ID_MAX),
+      ownerId: LOCAL_OWNER_ID,
+      folderId: typeof d.folderId === 'string' ? d.folderId.trim() : '',
+      title,
+      fileType: 'docx',
+      originalFileName: ensureDocxExtension(d.originalFileName || title),
+      contentHtml,
+      excerpt: computeExcerpt(contentHtml),
+      tags: normalizeTags(Array.isArray(d.tags) ? d.tags.map(String) : []),
+      fontFamily:
+        typeof d.fontFamily === 'string'
+          ? d.fontFamily.slice(0, LIMITS.FONT_FAMILY_MAX)
+          : 'Source Serif 4',
+      baseFontSize: clampFontSize(typeof d.baseFontSize === 'number' ? d.baseFontSize : 16),
+      wordCount: computeWordCount(contentHtml),
+      isPinned: Boolean(d.isPinned),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  if (folderRecords.length > 0) {
+    await putMany(STORE_FOLDERS, folderRecords);
+  }
+  if (docRecords.length > 0) {
+    await putMany(STORE_DOCS, docRecords);
+  }
+
+  await emitFolders();
+  await emitDocs();
+  return { foldersCount: folderRecords.length, documentsCount: docRecords.length };
+}
+

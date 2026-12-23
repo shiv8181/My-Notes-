@@ -14,7 +14,7 @@ import {
   WidthType,
 } from 'docx';
 import mammoth from 'mammoth';
-import { EDITOR_FONTS } from '../types';
+import { DEFAULT_PAGE_MARGINS, EDITOR_FONTS, type PageMargins } from '../types';
 import { ensureDocxExtension, sanitizeHtml, stripDocxExtension } from './sanitize';
 
 export interface ImportedDocxResult {
@@ -414,14 +414,23 @@ function buildDocxChildren(
   return blocks;
 }
 
-export async function exportDocumentToDocx(options: {
+function pxToTwips(px: number): number {
+  // 96px = 1 inch = 1440 twips => 1px = 15 twips
+  const clamped = Math.max(8, Math.min(120, Math.round(px)));
+  return clamped * 15;
+}
+
+export async function buildDocxBlob(options: {
   title: string;
-  originalFileName?: string;
   contentHtml: string;
   fontFamily: string;
   baseFontSize: number;
-}): Promise<string> {
-  const fileName = ensureDocxExtension(options.originalFileName || options.title);
+  margins?: PageMargins;
+}): Promise<Blob> {
+  const margins = options.margins || DEFAULT_PAGE_MARGINS;
+  const topBottom = pxToTwips(margins.topBottomPx);
+  const leftRight = pxToTwips(margins.leftRightPx);
+
   const children = buildDocxChildren(
     options.contentHtml,
     options.fontFamily,
@@ -446,10 +455,10 @@ export async function exportDocumentToDocx(options: {
         properties: {
           page: {
             margin: {
-              top: 1080,
-              bottom: 1080,
-              left: 1140,
-              right: 1140,
+              top: topBottom,
+              bottom: topBottom,
+              left: leftRight,
+              right: leftRight,
             },
           },
         },
@@ -458,7 +467,30 @@ export async function exportDocumentToDocx(options: {
     ],
   });
 
-  const blob = await Packer.toBlob(doc);
+  return Packer.toBlob(doc);
+}
+
+export async function exportDocumentToDocx(options: {
+  title: string;
+  originalFileName?: string;
+  contentHtml: string;
+  fontFamily: string;
+  baseFontSize: number;
+  margins?: PageMargins;
+}): Promise<{ fileName: string; blob: Blob }> {
+  const fileName = ensureDocxExtension(options.originalFileName || options.title);
+  const blob = await buildDocxBlob({
+    title: options.title,
+    contentHtml: options.contentHtml,
+    fontFamily: options.fontFamily,
+    baseFontSize: options.baseFontSize,
+    margins: options.margins,
+  });
+
+  return { fileName, blob };
+}
+
+export function triggerBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -467,5 +499,4 @@ export async function exportDocumentToDocx(options: {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return fileName;
 }

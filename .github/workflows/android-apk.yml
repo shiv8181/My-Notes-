@@ -209,9 +209,10 @@ jobs:
                           Insets bars = windowInsets.getInsets(
                               WindowInsetsCompat.Type.systemBars()
                                   | WindowInsetsCompat.Type.displayCutout()
-                                  | WindowInsetsCompat.Type.ime()
                           );
-                          v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                          boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+                          int bottomInset = imeVisible ? 0 : bars.bottom;
+                          v.setPadding(bars.left, bars.top, bars.right, bottomInset);
                           return WindowInsetsCompat.CONSUMED;
                       });
                       ViewCompat.requestApplyInsets(content);

@@ -3,13 +3,13 @@ import {
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  MoreVertical,
   Pin,
   StickyNote,
   Upload,
 } from 'lucide-react';
 import type { DocFileType, Folder, NoteDocument } from '../types';
 import { formatRelativeDate, toMillis } from '../lib/sanitize';
-import { useLongPress } from '../lib/useLongPress';
 import type { ContextTarget } from './ItemActionSheet';
 
 interface HomeViewProps {
@@ -29,34 +29,46 @@ function PinnedFolderCard({
   subCount,
   docCount,
   onOpen,
-  onLongPress,
+  onOpenOptions,
 }: {
   folder: Folder;
   subCount: number;
   docCount: number;
   onOpen: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      {...pressHandlers}
-      className="flex items-center gap-3 p-4 rounded-xl bg-white border border-slate-200 hover:border-slate-300 hover:shadow-xs transition-all text-left select-none"
-    >
-      <div className="w-10 h-10 rounded-lg bg-[#FBF3DF] flex items-center justify-center shrink-0">
-        <FolderIcon className="w-5 h-5 text-[#C28A20]" />
-      </div>
-      <div className="min-w-0">
-        <p className="text-sm font-semibold text-[#131C2B] truncate">
-          {folder.name}
-        </p>
-        <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-          {subCount} subfolders · {docCount} docs
-        </p>
-      </div>
-    </button>
+    <div className="flex items-center gap-1 p-2 pl-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 hover:shadow-xs transition-all">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex items-center gap-3 min-w-0 flex-1 py-2 text-left"
+      >
+        <div className="w-10 h-10 rounded-lg bg-[#FBF3DF] flex items-center justify-center shrink-0">
+          <FolderIcon className="w-5 h-5 text-[#C28A20]" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-[#131C2B] truncate">
+            {folder.name}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+            {subCount} subfolders · {docCount} docs
+          </p>
+        </div>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${folder.name}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
@@ -64,40 +76,52 @@ function PinnedDocCard({
   docItem,
   folderPath,
   onOpen,
-  onLongPress,
+  onOpenOptions,
 }: {
   docItem: NoteDocument;
   folderPath: string;
   onOpen: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      {...pressHandlers}
-      className="p-4 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition-colors text-left select-none"
-    >
-      <div className="flex items-center gap-2">
-        {docItem.fileType === 'docx' ? (
-          <FileText className="w-4 h-4 text-[#1D5FA7] shrink-0" />
-        ) : (
-          <StickyNote className="w-4 h-4 text-slate-500 shrink-0" />
+    <div className="flex items-start gap-1 p-3 pl-4 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition-colors">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="min-w-0 flex-1 py-1 text-left"
+      >
+        <div className="flex items-center gap-2">
+          {docItem.fileType === 'docx' ? (
+            <FileText className="w-4 h-4 text-[#1D5FA7] shrink-0" />
+          ) : (
+            <StickyNote className="w-4 h-4 text-slate-500 shrink-0" />
+          )}
+          <p className="text-sm font-semibold text-[#131C2B] truncate">
+            {docItem.title}
+          </p>
+        </div>
+        {docItem.excerpt && (
+          <p className="text-xs text-slate-500 mt-1.5 line-clamp-2 leading-relaxed">
+            {docItem.excerpt}
+          </p>
         )}
-        <p className="text-sm font-semibold text-[#131C2B] truncate">
-          {docItem.title}
+        <p className="text-[11px] text-slate-400 mt-2.5 tabular-nums">
+          {folderPath} · {docItem.wordCount} words
         </p>
-      </div>
-      {docItem.excerpt && (
-        <p className="text-xs text-slate-500 mt-1.5 line-clamp-2 leading-relaxed">
-          {docItem.excerpt}
-        </p>
-      )}
-      <p className="text-[11px] text-slate-400 mt-2.5 tabular-nums">
-        {folderPath} · {docItem.wordCount} words
-      </p>
-    </button>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${docItem.title}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
@@ -105,47 +129,59 @@ function RecentDocRow({
   docItem,
   folderPath,
   onOpen,
-  onLongPress,
+  onOpenOptions,
 }: {
   docItem: NoteDocument;
   folderPath: string;
   onOpen: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      {...pressHandlers}
-      className="w-full flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50 transition-colors text-left select-none"
-    >
-      <div className="flex items-center gap-3 min-w-0">
-        {docItem.fileType === 'docx' ? (
-          <FileText className="w-4.5 h-4.5 text-[#1D5FA7] shrink-0" />
-        ) : (
-          <StickyNote className="w-4.5 h-4.5 text-slate-400 shrink-0" />
-        )}
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-[#131C2B] truncate">
-            {docItem.title}
-          </p>
-          <p className="text-xs text-slate-500 truncate mt-0.5">
-            {folderPath}
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="tabular-nums">{docItem.wordCount} words</span>
-          </p>
+    <div className="flex items-center gap-1 pr-2.5 sm:pr-3.5 hover:bg-slate-50 transition-colors">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex-1 min-w-0 flex items-center justify-between gap-3 pl-4 sm:pl-5 py-3.5 text-left"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          {docItem.fileType === 'docx' ? (
+            <FileText className="w-4.5 h-4.5 text-[#1D5FA7] shrink-0" />
+          ) : (
+            <StickyNote className="w-4.5 h-4.5 text-slate-400 shrink-0" />
+          )}
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-[#131C2B] truncate">
+              {docItem.title}
+            </p>
+            <p className="text-xs text-slate-500 truncate mt-0.5">
+              {folderPath}
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="tabular-nums">{docItem.wordCount} words</span>
+            </p>
+          </div>
         </div>
-      </div>
-      <div className="flex items-center gap-3 text-xs text-slate-400 shrink-0 tabular-nums">
-        {docItem.fileType === 'docx' && (
-          <span className="font-mono text-[11px] text-[#1D5FA7]">
-            .docx
-          </span>
-        )}
-        <span>{formatRelativeDate(docItem.updatedAt)}</span>
-      </div>
-    </button>
+        <div className="flex items-center gap-2.5 text-xs text-slate-400 shrink-0 tabular-nums">
+          {docItem.fileType === 'docx' && (
+            <span className="font-mono text-[11px] text-[#1D5FA7]">
+              .docx
+            </span>
+          )}
+          <span>{formatRelativeDate(docItem.updatedAt)}</span>
+        </div>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${docItem.title}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
@@ -279,7 +315,7 @@ export function HomeView({
                   subCount={subCount}
                   docCount={docCount}
                   onOpen={() => onOpenFolder(folder.id)}
-                  onLongPress={() => onOpenItemOptions({ itemType: 'folder', item: folder })}
+                  onOpenOptions={() => onOpenItemOptions({ itemType: 'folder', item: folder })}
                 />
               );
             })}
@@ -298,7 +334,7 @@ export function HomeView({
                 docItem={docItem}
                 folderPath={getFolderPath(docItem.folderId)}
                 onOpen={() => onOpenDocument(docItem)}
-                onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+                onOpenOptions={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
               />
             ))}
           </div>
@@ -316,7 +352,7 @@ export function HomeView({
                 docItem={docItem}
                 folderPath={getFolderPath(docItem.folderId)}
                 onOpen={() => onOpenDocument(docItem)}
-                onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+                onOpenOptions={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
               />
             ))}
           </div>

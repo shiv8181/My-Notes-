@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react';
-import { FileText, StickyNote, Tag } from 'lucide-react';
+import { FileText, MoreVertical, StickyNote, Tag } from 'lucide-react';
 import type { NoteDocument } from '../types';
 import { formatRelativeDate } from '../lib/sanitize';
-import { useLongPress } from '../lib/useLongPress';
 import type { ContextTarget } from './ItemActionSheet';
 
 interface TagsViewProps {
@@ -16,46 +15,58 @@ function TaggedDocRow({
   docItem,
   folderPath,
   onOpen,
-  onLongPress,
+  onOpenOptions,
 }: {
   docItem: NoteDocument;
   folderPath: string;
   onOpen: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      {...pressHandlers}
-      className="w-full flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50 transition-colors text-left select-none"
-    >
-      <div className="flex items-start gap-3 min-w-0">
-        {docItem.fileType === 'docx' ? (
-          <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
-        ) : (
-          <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
-        )}
-        <div className="min-w-0">
-          <p className="text-sm font-semibold text-[#131C2B] truncate">
-            {docItem.title}
-          </p>
-          <p className="text-xs text-slate-500 mt-0.5 truncate">
-            {folderPath}
-            {docItem.tags.length > 0 && (
-              <>
-                <span className="mx-1.5" aria-hidden="true">·</span>
-                {docItem.tags.join(', ')}
-              </>
-            )}
-          </p>
+    <div className="flex items-center gap-1 pr-2.5 sm:pr-3.5 hover:bg-slate-50 transition-colors">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex-1 min-w-0 flex items-center justify-between gap-3 pl-4 sm:pl-5 py-3.5 text-left"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          {docItem.fileType === 'docx' ? (
+            <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
+          ) : (
+            <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
+          )}
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[#131C2B] truncate">
+              {docItem.title}
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              {folderPath}
+              {docItem.tags.length > 0 && (
+                <>
+                  <span className="mx-1.5" aria-hidden="true">·</span>
+                  {docItem.tags.join(', ')}
+                </>
+              )}
+            </p>
+          </div>
         </div>
-      </div>
-      <span className="text-xs text-slate-400 shrink-0 tabular-nums">
-        {formatRelativeDate(docItem.updatedAt)}
-      </span>
-    </button>
+        <span className="text-xs text-slate-400 shrink-0 tabular-nums">
+          {formatRelativeDate(docItem.updatedAt)}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${docItem.title}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
@@ -137,7 +148,7 @@ export function TagsView({
                 docItem={docItem}
                 folderPath={getFolderPath(docItem.folderId)}
                 onOpen={() => onOpenDocument(docItem)}
-                onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+                onOpenOptions={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
               />
             ))}
           </div>

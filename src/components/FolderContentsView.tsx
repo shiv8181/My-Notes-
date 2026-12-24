@@ -4,13 +4,13 @@ import {
   FileText,
   Folder as FolderIcon,
   FolderPlus,
+  MoreVertical,
   Pin,
   StickyNote,
   Upload,
 } from 'lucide-react';
 import type { DocFileType, Folder, NoteDocument } from '../types';
 import { formatRelativeDate, toMillis } from '../lib/sanitize';
-import { useLongPress } from '../lib/useLongPress';
 import type { ContextTarget } from './ItemActionSheet';
 
 interface FolderContentsViewProps {
@@ -33,87 +33,109 @@ function SubfolderCard({
   childSubCount,
   childDocCount,
   onSelect,
-  onLongPress,
+  onOpenOptions,
 }: {
   folder: Folder;
   childSubCount: number;
   childDocCount: number;
   onSelect: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
-
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      {...pressHandlers}
-      className="flex items-center gap-3 p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 active:bg-slate-50 transition-colors text-left select-none"
-    >
-      <FolderIcon className="w-5 h-5 text-[#D49A2A] shrink-0" />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <p className="text-sm font-semibold text-[#131C2B] truncate">
-            {folder.name}
+    <div className="flex items-center gap-1 p-2 pl-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition-colors">
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex items-center gap-3 min-w-0 flex-1 py-1.5 text-left"
+      >
+        <FolderIcon className="w-5 h-5 text-[#D49A2A] shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <p className="text-sm font-semibold text-[#131C2B] truncate">
+              {folder.name}
+            </p>
+            {folder.isPinned && (
+              <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+            {childSubCount} folders · {childDocCount} docs
           </p>
-          {folder.isPinned && (
-            <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
-          )}
         </div>
-        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-          {childSubCount} folders · {childDocCount} docs
-        </p>
-      </div>
-    </button>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${folder.name}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
 function DocumentRow({
   docItem,
   onOpen,
-  onLongPress,
+  onOpenOptions,
 }: {
   docItem: NoteDocument;
   onOpen: () => void;
-  onLongPress: () => void;
+  onOpenOptions: () => void;
 }) {
-  const pressHandlers = useLongPress({ onLongPress });
-
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      {...pressHandlers}
-      className="w-full flex items-start gap-3 px-4 sm:px-5 py-3.5 hover:bg-slate-50 active:bg-slate-100 transition-colors text-left select-none"
-    >
-      {docItem.fileType === 'docx' ? (
-        <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
-      ) : (
-        <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
-      )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <p className="text-sm font-semibold text-[#131C2B] truncate">
-            {docItem.title}
-          </p>
-          {docItem.isPinned && (
-            <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
-          )}
-        </div>
-        {docItem.excerpt && (
-          <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-            {docItem.excerpt}
-          </p>
+    <div className="flex items-center gap-2 pr-2.5 sm:pr-3.5 hover:bg-slate-50 transition-colors">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex items-start gap-3 min-w-0 flex-1 pl-4 sm:pl-5 py-3.5 text-left"
+      >
+        {docItem.fileType === 'docx' ? (
+          <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
+        ) : (
+          <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
         )}
-        <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-          {docItem.fileType === 'docx' ? 'Word (.docx)' : 'Note'}
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          {docItem.wordCount} words
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          {formatRelativeDate(docItem.updatedAt)}
-        </p>
-      </div>
-    </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <p className="text-sm font-semibold text-[#131C2B] truncate">
+              {docItem.title}
+            </p>
+            {docItem.isPinned && (
+              <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
+            )}
+          </div>
+          {docItem.excerpt && (
+            <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+              {docItem.excerpt}
+            </p>
+          )}
+          <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            {docItem.fileType === 'docx' ? 'Word (.docx)' : 'Note'}
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            {docItem.wordCount} words
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            {formatRelativeDate(docItem.updatedAt)}
+          </p>
+        </div>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenOptions();
+        }}
+        aria-label={`More options for ${docItem.title}`}
+        title="More options"
+        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 active:bg-slate-200 shrink-0 transition-colors"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+    </div>
   );
 }
 
@@ -224,7 +246,7 @@ export function FolderContentsView({
                   childSubCount={childSubCount}
                   childDocCount={childDocCount}
                   onSelect={() => onSelectFolder(sub.id)}
-                  onLongPress={() => onOpenItemOptions({ itemType: 'folder', item: sub })}
+                  onOpenOptions={() => onOpenItemOptions({ itemType: 'folder', item: sub })}
                 />
               );
             })}
@@ -242,7 +264,7 @@ export function FolderContentsView({
                 key={docItem.id}
                 docItem={docItem}
                 onOpen={() => onOpenDocument(docItem)}
-                onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+                onOpenOptions={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
               />
             ))}
           </div>

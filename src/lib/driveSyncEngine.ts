@@ -9,7 +9,11 @@ import type {
   SyncTombstone,
 } from '../types';
 import { buildDocxBlob } from './docxService';
-import { clearCachedDriveToken, getDriveAccessToken } from './driveAuth';
+import {
+  clearCachedDriveToken,
+  getDriveAccessToken,
+  renewDriveAccessToken,
+} from './driveAuth';
 import {
   createOrFindDriveFolder,
   DriveAuthError,
@@ -89,6 +93,7 @@ export async function runDriveSync(
   account: GoogleAccountInfo,
   pageMargins: PageMargins,
   onStateChange: (patch: Partial<SyncStateSnapshot>) => void,
+  retriedAfter401 = false,
 ): Promise<void> {
   if (syncInFlight) return;
 
@@ -101,7 +106,7 @@ export async function runDriveSync(
     return;
   }
 
-  const accessToken = getDriveAccessToken();
+  const accessToken = getDriveAccessToken() || (await renewDriveAccessToken());
   if (!accessToken) {
     const conflicts = await getConflictsForAccount(account.uid);
     onStateChange({
@@ -567,6 +572,14 @@ export async function runDriveSync(
   } catch (err) {
     if (err instanceof DriveAuthError) {
       clearCachedDriveToken();
+      if (!retriedAfter401) {
+        const renewed = await renewDriveAccessToken();
+        if (renewed) {
+          syncInFlight = false;
+          await runDriveSync(account, pageMargins, onStateChange, true);
+          return;
+        }
+      }
       onStateChange({
         status: 'error',
         needsReconnect: true,

@@ -13,6 +13,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
+export const WEB_OAUTH_CLIENT_ID: string = firebaseConfig.oAuthClientId || '';
 
 const app = initializeApp(firebaseConfig);
 const firestoreDatabaseId =

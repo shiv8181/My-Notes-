@@ -4,10 +4,7 @@ import {
   FileText,
   Folder as FolderIcon,
   Loader2,
-  PanelLeft,
-  Plus,
   Search,
-  Settings,
 } from 'lucide-react';
 import { buildDocxBlob, importDocxFile } from './lib/docxService';
 import {
@@ -75,7 +72,6 @@ import { SettingsModal } from './components/SettingsModal';
 import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { SidebarPanel, SlideDrawer } from './components/SlideDrawer';
 import { BottomNav } from './components/BottomNav';
-import { FolderTree } from './components/FolderTree';
 import { HomeView } from './components/HomeView';
 import { FolderContentsView } from './components/FolderContentsView';
 import { TagsView } from './components/TagsView';
@@ -744,9 +740,17 @@ function WorkspaceApp() {
     showNotice('Document restored from version history');
   };
 
-  // First-launch save location setup page (replaces online login gate)
+  // First-launch setup page: mandatory storage location + optional Google Drive sign-in
   if (!storageConfig.setupDone) {
-    return <SetupLocationPage onComplete={handleSetupComplete} />;
+    return (
+      <SetupLocationPage
+        googleAccount={googleAccount}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSwitchAccount={handleGoogleSwitchAccount}
+        onGoogleSignOut={handleGoogleSignOut}
+        onComplete={handleSetupComplete}
+      />
+    );
   }
 
   const currentSubfolders = folders
@@ -876,53 +880,6 @@ function WorkspaceApp() {
             activeDoc ? '' : 'pt-safe'
           }`}
         >
-          {/* Compact mobile top strip on browse tabs only (no dark navy bar!) */}
-          {!activeDoc && !searchResults && (
-            <div className="lg:hidden sticky top-0 z-20 bg-[#F6F8FB]/92 backdrop-blur-md border-b border-slate-200/70 px-3 h-12 flex items-center justify-between gap-2 no-print">
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(true)}
-                  aria-label="Open menu"
-                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-[#1A2538] flex items-center justify-center shrink-0"
-                >
-                  <PanelLeft className="w-4.5 h-4.5" />
-                </button>
-                <span className="text-sm font-semibold text-[#131C2B] truncate capitalize">
-                  {activeTab === 'folders' ? 'My Notes' : activeTab}
-                </span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(true)}
-                  aria-label="Search notes and folders"
-                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-slate-600 flex items-center justify-center"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'docx' })
-                  }
-                  className="h-8 px-2.5 rounded-lg bg-[#D49A2A] hover:bg-[#C28A20] text-[#131C2B] text-xs font-semibold inline-flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
-                  <span>New</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  aria-label="Settings"
-                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-slate-600 flex items-center justify-center"
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
           {importing && (
             <div className="bg-[#EBF2FA] border-b border-[#1D5FA7]/20 px-4 py-2 text-xs text-[#1D5FA7] flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1030,6 +987,8 @@ function WorkspaceApp() {
               onToggleFocusMode={() => setFocusMode((v) => !v)}
               onOpenDrawer={() => setDrawerOpen(true)}
               onOpenHistory={() => setConflictModalState({ open: true, tab: 'history' })}
+              conflictCount={conflicts.length}
+              onOpenConflicts={() => setConflictModalState({ open: true, tab: 'conflicts' })}
             />
           ) : dataLoading ? (
             <div className="max-w-4xl mx-auto px-6 py-10 space-y-4">
@@ -1064,119 +1023,48 @@ function WorkspaceApp() {
               getFolderPath={getFolderPath}
             />
           ) : (
-            /* FOLDERS TAB: Mobile shows the exact clean screenshot folder tree + desktop shows FolderContentsView */
-            <>
-              {/* Mobile/Tablet direct Folder Tree matching the screenshot */}
-              <div className="lg:hidden bg-white min-h-full pb-24">
-                {folders.length === 0 && documents.length === 0 ? (
-                  <div className="px-4 py-6">
-                    <HomeView
-                      folders={folders}
-                      documents={documents}
-                      onOpenFolder={handleSelectFolder}
-                      onOpenDocument={handleOpenDocument}
-                      onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
-                      onNewDocument={(folderId, fileType = 'docx') =>
-                        setModal({ type: 'createDoc', folderId, fileType })
-                      }
-                      onImportDocx={triggerImportDocx}
-                      onLoadStarter={handleLoadStarter}
-                      seeding={seeding}
-                      getFolderPath={getFolderPath}
-                    />
-                  </div>
-                ) : (
-                  <div className="px-2 py-3">
-                    <div className="flex items-center justify-between px-3 pb-2 mb-1 border-b border-slate-100">
-                      <span className="text-xs font-medium text-slate-500">
-                        Tap any folder to expand or + to add
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setModal({ type: 'createFolder', parentId: '' })}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1A2538]"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Folder</span>
-                      </button>
-                    </div>
-                    <FolderTree
-                      folders={folders}
-                      documents={documents}
-                      expandedIds={expandedIds}
-                      onToggleExpand={toggleExpand}
-                      selectedFolderId={selectedFolderId}
-                      activeDocId={activeDocId}
-                      onSelectFolder={(folderId) => {
-                        setSelectedFolderId(folderId);
-                        toggleExpand(folderId);
-                      }}
-                      onOpenDocument={handleOpenDocument}
-                      onCreateSubfolder={(parentId) =>
-                        setModal({ type: 'createFolder', parentId })
-                      }
-                      onCreateDocument={(folderId, fileType = 'docx') =>
-                        setModal({ type: 'createDoc', folderId, fileType })
-                      }
-                      onImportDocx={triggerImportDocx}
-                      onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
-                      onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                      onTogglePinFolder={(folder) => void handlePinFolder(folder)}
-                      onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
-                      onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
-                      onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                      onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
-                      showDocuments
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Desktop right-pane Folder Contents Browser */}
-              <div className="hidden lg:block">
-                {folders.length === 0 && documents.length === 0 ? (
-                  <HomeView
-                    folders={folders}
-                    documents={documents}
-                    onOpenFolder={handleSelectFolder}
-                    onOpenDocument={handleOpenDocument}
-                    onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
-                    onNewDocument={(folderId, fileType = 'docx') =>
-                      setModal({ type: 'createDoc', folderId, fileType })
-                    }
-                    onImportDocx={triggerImportDocx}
-                    onLoadStarter={handleLoadStarter}
-                    seeding={seeding}
-                    getFolderPath={getFolderPath}
-                  />
-                ) : (
-                  <FolderContentsView
-                    folder={selectedFolder}
-                    breadcrumbs={selectedFolder ? getBreadcrumbs(selectedFolder.id) : []}
-                    subfolders={currentSubfolders}
-                    documents={currentDocs}
-                    allFolders={folders}
-                    allDocuments={documents}
-                    onSelectFolder={handleSelectFolder}
-                    onOpenDocument={handleOpenDocument}
-                    onCreateSubfolder={(parentId) =>
-                      setModal({ type: 'createFolder', parentId })
-                    }
-                    onCreateDocument={(folderId, fileType = 'docx') =>
-                      setModal({ type: 'createDoc', folderId, fileType })
-                    }
-                    onImportDocx={triggerImportDocx}
-                    onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
-                    onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                    onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
-                    onTogglePinFolder={(folder) => void handlePinFolder(folder)}
-                    onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
-                    onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                    onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
-                  />
-                )}
-              </div>
-            </>
+            /* FOLDERS TAB: Unified view matching across phone, tablet, and desktop */
+            folders.length === 0 && documents.length === 0 ? (
+              <HomeView
+                folders={folders}
+                documents={documents}
+                onOpenFolder={handleSelectFolder}
+                onOpenDocument={handleOpenDocument}
+                onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
+                onNewDocument={(folderId, fileType = 'docx') =>
+                  setModal({ type: 'createDoc', folderId, fileType })
+                }
+                onImportDocx={triggerImportDocx}
+                onLoadStarter={handleLoadStarter}
+                seeding={seeding}
+                getFolderPath={getFolderPath}
+              />
+            ) : (
+              <FolderContentsView
+                folder={selectedFolder}
+                breadcrumbs={selectedFolder ? getBreadcrumbs(selectedFolder.id) : []}
+                subfolders={currentSubfolders}
+                documents={currentDocs}
+                allFolders={folders}
+                allDocuments={documents}
+                onSelectFolder={handleSelectFolder}
+                onOpenDocument={handleOpenDocument}
+                onCreateSubfolder={(parentId) =>
+                  setModal({ type: 'createFolder', parentId })
+                }
+                onCreateDocument={(folderId, fileType = 'docx') =>
+                  setModal({ type: 'createDoc', folderId, fileType })
+                }
+                onImportDocx={triggerImportDocx}
+                onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
+                onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
+                onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
+                onTogglePinFolder={(folder) => void handlePinFolder(folder)}
+                onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
+                onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
+                onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
+              />
+            )
           )}
         </main>
       </div>

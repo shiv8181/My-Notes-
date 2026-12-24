@@ -249,13 +249,15 @@ export function FolderContentsView({
                   </div>
                 </button>
 
-                <div className="flex items-center gap-1 shrink-0 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onTogglePinDocument(docItem)}
                     title={docItem.isPinned ? 'Unpin' : 'Pin'}
                     aria-label={docItem.isPinned ? 'Unpin' : 'Pin'}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70"
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center hover:bg-slate-200/70 transition-colors ${
+                      docItem.isPinned ? 'text-[#C28A20]' : 'text-slate-400 hover:text-slate-700'
+                    }`}
                   >
                     <Pin className="w-3.5 h-3.5" />
                   </button>
@@ -264,7 +266,7 @@ export function FolderContentsView({
                     onClick={() => onMoveDocument(docItem)}
                     title="Move"
                     aria-label="Move"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
                   >
                     <FolderInput className="w-3.5 h-3.5" />
                   </button>
@@ -273,7 +275,7 @@ export function FolderContentsView({
                     onClick={() => onDeleteDocument(docItem)}
                     title="Delete"
                     aria-label="Delete"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import { jsPDF } from 'jspdf';
 import type { Folder, NoteDocument, PageMargins, StorageLocationConfig } from '../types';
 import { DEFAULT_PAGE_MARGINS } from '../types';
 import { buildDocxBlob, exportDocumentToDocx, triggerBlobDownload } from './docxService';
@@ -152,13 +153,17 @@ export async function ensureAndroidStoragePermission(
   }
 }
 
-export async function saveDocxToChosenLocation(
+function ensurePdfExtension(fileName: string): string {
+  const base = fileName.replace(/\.(docx|pdf|doc|txt)$/i, '').trim() || 'Document';
+  return `${base}.pdf`;
+}
+
+async function saveBlobToChosenLocation(
   config: StorageLocationConfig,
   folderSegments: string[],
-  fileName: string,
+  safeFile: string,
   blob: Blob,
 ): Promise<{ savedPath: string; uri?: string } | null> {
-  const safeFile = ensureDocxExtension(sanitizePathSegment(fileName) || 'Document.docx');
   const cleanSegments = folderSegments
     .map((s) => sanitizePathSegment(s))
     .filter(Boolean);
@@ -208,6 +213,16 @@ export async function saveDocxToChosenLocation(
   }
 
   return null;
+}
+
+export async function saveDocxToChosenLocation(
+  config: StorageLocationConfig,
+  folderSegments: string[],
+  fileName: string,
+  blob: Blob,
+): Promise<{ savedPath: string; uri?: string } | null> {
+  const safeFile = ensureDocxExtension(sanitizePathSegment(fileName) || 'Document.docx');
+  return saveBlobToChosenLocation(config, folderSegments, safeFile, blob);
 }
 
 export async function syncAllDocumentsToLocation(
@@ -317,6 +332,344 @@ export async function exportOrSaveDocx(
   return mirrored
     ? `Saved ${fileName} to ${config.displayLabel} & downloaded`
     : `Downloaded ${fileName}`;
+}
+
+function mapPdfFontFamily(fontFamily: string): 'times' | 'helvetica' | 'courier' {
+  const lower = (fontFamily || '').toLowerCase();
+  if (lower.includes('mono') || lower.includes('courier') || lower.includes('code')) {
+    return 'courier';
+  }
+  if (
+    lower.includes('sans') ||
+    lower.includes('inter') ||
+    lower.includes('jakarta') ||
+    lower.includes('arial') ||
+    lower.includes('roboto')
+  ) {
+    return 'helvetica';
+  }
+  return 'times';
+}
+
+function normalizePdfText(raw: string): string {
+  return raw
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+function buildPdfBlob(options: {
+  title: string;
+  contentHtml: string;
+  fontFamily: string;
+  baseFontSize: number;
+  margins?: PageMargins;
+}): Blob {
+  const margins = options.margins || DEFAULT_PAGE_MARGINS;
+  const pdf = new jsPDF({ unit: 'pt', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const marginX = Math.max(20, Math.min(72, Math.round(margins.leftRightPx * 0.75)));
+  const marginY = Math.max(20, Math.min(72, Math.round(margins.topBottomPx * 0.75)));
+  const contentWidth = pageWidth - marginX * 2;
+  const baseFont = mapPdfFontFamily(options.fontFamily);
+  const bodySize = Math.max(9, Math.min(18, options.baseFontSize * 0.75));
+  let cursorY = marginY;
+
+  const ensureSpace = (needed: number) => {
+    if (cursorY + needed > pageHeight - marginY) {
+      pdf.addPage();
+      cursorY = marginY;
+    }
+  };
+
+  const renderWrappedText = (
+    text: string,
+    opts: {
+      size: number;
+      style?: 'normal' | 'bold' | 'italic';
+      color?: [number, number, number];
+      indent?: number;
+      prefix?: string;
+      spaceAfter?: number;
+      lineFactor?: number;
+      drawQuoteBar?: boolean;
+    },
+  ) => {
+    const cleaned = normalizePdfText(text);
+    if (!cleaned) return;
+    const indent = opts.indent ?? 0;
+    const lineHeight = opts.size * (opts.lineFactor ?? 1.48);
+    const availableWidth = Math.max(60, contentWidth - indent);
+    pdf.setFont(baseFont, opts.style ?? 'normal');
+    pdf.setFontSize(opts.size);
+    const [r, g, b] = opts.color ?? [30, 41, 59];
+    pdf.setTextColor(r, g, b);
+
+    const lines = pdf.splitTextToSize(
+      opts.prefix ? `${opts.prefix}${cleaned}` : cleaned,
+      availableWidth,
+    ) as string[];
+
+    for (const line of lines) {
+      ensureSpace(lineHeight);
+      if (opts.drawQuoteBar) {
+        pdf.setDrawColor(148, 163, 184);
+        pdf.setLineWidth(2);
+        pdf.line(marginX + indent - 10, cursorY - opts.size + 2, marginX + indent - 10, cursorY + 4);
+      }
+      pdf.text(line, marginX + indent, cursorY + opts.size * 0.85);
+      cursorY += lineHeight;
+    }
+    cursorY += opts.spaceAfter ?? 6;
+  };
+
+  const renderTable = (tableEl: HTMLTableElement) => {
+    const rows = Array.from(tableEl.querySelectorAll('tr'));
+    if (rows.length === 0) return;
+    const colCount = Math.max(
+      1,
+      ...rows.map((tr) => tr.querySelectorAll('th, td').length),
+    );
+    const colWidth = contentWidth / colCount;
+    const cellPad = 6;
+    const cellFontSize = Math.max(8, bodySize - 1);
+    const lineHeight = cellFontSize * 1.35;
+
+    cursorY += 4;
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const cells = Array.from(rows[rIdx].querySelectorAll('th, td'));
+      const isHeader =
+        cells.some((c) => c.tagName.toLowerCase() === 'th') ||
+        rows[rIdx].parentElement?.tagName.toLowerCase() === 'thead';
+
+      pdf.setFont(baseFont, isHeader ? 'bold' : 'normal');
+      pdf.setFontSize(cellFontSize);
+
+      const cellLines = cells.map((cell) =>
+        pdf.splitTextToSize(
+          normalizePdfText(cell.textContent || ''),
+          Math.max(20, colWidth - cellPad * 2),
+        ) as string[],
+      );
+      const maxLines = Math.max(1, ...cellLines.map((cl) => cl.length));
+      const rowHeight = maxLines * lineHeight + cellPad * 2;
+
+      ensureSpace(rowHeight);
+      for (let cIdx = 0; cIdx < colCount; cIdx++) {
+        const x = marginX + cIdx * colWidth;
+        if (isHeader) {
+          pdf.setFillColor(241, 245, 249);
+          pdf.rect(x, cursorY, colWidth, rowHeight, 'F');
+        }
+        pdf.setDrawColor(203, 213, 225);
+        pdf.setLineWidth(0.6);
+        pdf.rect(x, cursorY, colWidth, rowHeight, 'S');
+        const lines = cellLines[cIdx] ?? [];
+        pdf.setTextColor(isHeader ? 15 : 30, isHeader ? 23 : 41, isHeader ? 42 : 59);
+        lines.forEach((line, lIdx) => {
+          pdf.text(line, x + cellPad, cursorY + cellPad + cellFontSize * 0.85 + lIdx * lineHeight);
+        });
+      }
+      cursorY += rowHeight;
+    }
+    cursorY += 10;
+  };
+
+  // Document title
+  const titleText = normalizePdfText(options.title || 'Untitled Document');
+  renderWrappedText(titleText, {
+    size: Math.max(18, bodySize + 6),
+    style: 'bold',
+    color: [15, 23, 42],
+    spaceAfter: 12,
+    lineFactor: 1.25,
+  });
+
+  // Subtle rule below title
+  pdf.setDrawColor(226, 232, 240);
+  pdf.setLineWidth(0.75);
+  pdf.line(marginX, cursorY - 4, pageWidth - marginX, cursorY - 4);
+  cursorY += 8;
+
+  // Parse sanitized HTML safely via DOMParser
+  const safeHtml = sanitizeHtml(options.contentHtml || '<p></p>');
+  const parser = new DOMParser();
+  const parsedDoc = parser.parseFromString(safeHtml, 'text/html');
+
+  const walkNode = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const txt = node.textContent || '';
+      if (normalizePdfText(txt)) {
+        renderWrappedText(txt, { size: bodySize, spaceAfter: 6 });
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'h1') {
+      cursorY += 6;
+      renderWrappedText(el.textContent || '', {
+        size: bodySize + 6,
+        style: 'bold',
+        color: [15, 23, 42],
+        spaceAfter: 8,
+        lineFactor: 1.28,
+      });
+    } else if (tag === 'h2') {
+      cursorY += 5;
+      renderWrappedText(el.textContent || '', {
+        size: bodySize + 3.5,
+        style: 'bold',
+        color: [15, 23, 42],
+        spaceAfter: 6,
+        lineFactor: 1.32,
+      });
+    } else if (tag === 'h3') {
+      cursorY += 4;
+      renderWrappedText(el.textContent || '', {
+        size: bodySize + 1.5,
+        style: 'bold',
+        color: [30, 41, 59],
+        spaceAfter: 5,
+        lineFactor: 1.35,
+      });
+    } else if (tag === 'blockquote') {
+      renderWrappedText(el.textContent || '', {
+        size: bodySize,
+        style: 'italic',
+        color: [51, 65, 85],
+        indent: 16,
+        spaceAfter: 8,
+        drawQuoteBar: true,
+      });
+    } else if (tag === 'ul') {
+      Array.from(el.children).forEach((child) => {
+        if (child.tagName.toLowerCase() === 'li') {
+          renderWrappedText(child.textContent || '', {
+            size: bodySize,
+            indent: 14,
+            prefix: '• ',
+            spaceAfter: 4,
+          });
+        }
+      });
+      cursorY += 4;
+    } else if (tag === 'ol') {
+      let index = 1;
+      Array.from(el.children).forEach((child) => {
+        if (child.tagName.toLowerCase() === 'li') {
+          renderWrappedText(child.textContent || '', {
+            size: bodySize,
+            indent: 16,
+            prefix: `${index}. `,
+            spaceAfter: 4,
+          });
+          index++;
+        }
+      });
+      cursorY += 4;
+    } else if (tag === 'table') {
+      renderTable(el as HTMLTableElement);
+    } else if (tag === 'hr') {
+      ensureSpace(14);
+      pdf.setDrawColor(203, 213, 225);
+      pdf.setLineWidth(0.75);
+      pdf.line(marginX, cursorY + 4, pageWidth - marginX, cursorY + 4);
+      cursorY += 14;
+    } else if (tag === 'p' || tag === 'div') {
+      const hasBlockChild = Array.from(el.children).some((ch) =>
+        ['p', 'div', 'h1', 'h2', 'h3', 'ul', 'ol', 'blockquote', 'table', 'hr'].includes(
+          ch.tagName.toLowerCase(),
+        ),
+      );
+      if (hasBlockChild) {
+        Array.from(el.childNodes).forEach(walkNode);
+      } else {
+        const text = el.textContent || '';
+        if (normalizePdfText(text)) {
+          renderWrappedText(text, { size: bodySize, spaceAfter: 6 });
+        } else {
+          cursorY += bodySize * 0.6;
+        }
+      }
+    } else {
+      Array.from(el.childNodes).forEach(walkNode);
+    }
+  };
+
+  Array.from(parsedDoc.body.childNodes).forEach(walkNode);
+  return pdf.output('blob');
+}
+
+export async function exportOrSavePdf(
+  config: StorageLocationConfig,
+  folderSegments: string[],
+  options: {
+    title: string;
+    originalFileName?: string;
+    contentHtml: string;
+    fontFamily: string;
+    baseFontSize: number;
+    margins?: PageMargins;
+  },
+): Promise<string> {
+  const safeFile = ensurePdfExtension(
+    sanitizePathSegment(options.originalFileName || options.title) || 'Document.pdf',
+  );
+  const blob = buildPdfBlob(options);
+
+  if (Capacitor.isNativePlatform()) {
+    let targetUri: string | undefined;
+    let savedMessage = `Saved ${safeFile}`;
+    try {
+      const saved = await saveBlobToChosenLocation(config, folderSegments, safeFile, blob);
+      if (saved) {
+        targetUri = saved.uri;
+        savedMessage = `Saved to ${saved.savedPath}`;
+      }
+    } catch {
+      // Fallback to cache + share sheet if chosen directory is blocked
+    }
+    if (!targetUri) {
+      const base64 = await blobToBase64(blob);
+      const cached = await Filesystem.writeFile({
+        path: safeFile,
+        data: base64,
+        directory: Directory.Cache,
+        recursive: true,
+      });
+      targetUri = cached.uri;
+    }
+    try {
+      await Share.share({
+        title: options.title || safeFile,
+        url: targetUri,
+        dialogTitle: 'Open or save PDF file',
+      });
+    } catch {
+      // User dismissed share sheet after file was already saved
+    }
+    return savedMessage;
+  }
+
+  // Web/Desktop: mirror to chosen folder if active AND trigger download
+  let mirrored = false;
+  if (config.mode === 'directory-picker') {
+    try {
+      const res = await saveBlobToChosenLocation(config, folderSegments, safeFile, blob);
+      mirrored = Boolean(res);
+    } catch {
+      mirrored = false;
+    }
+  }
+  triggerBlobDownload(blob, safeFile);
+  return mirrored
+    ? `Saved ${safeFile} to ${config.displayLabel} & downloaded`
+    : `Downloaded ${safeFile}`;
 }
 
 function escapeHtmlText(text: string): string {

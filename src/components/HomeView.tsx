@@ -260,7 +260,7 @@ export function HomeView({
                 </div>
                 <div className="flex items-center gap-3 text-xs text-slate-400 shrink-0 tabular-nums">
                   {docItem.fileType === 'docx' && (
-                    <span className="hidden sm:inline font-mono text-[11px] text-[#1D5FA7]">
+                    <span className="font-mono text-[11px] text-[#1D5FA7]">
                       .docx
                     </span>
                   )}

@@ -36,6 +36,9 @@ export interface Folder {
   parentId: string; // "" for root-level folders
   sortOrder: number;
   isPinned: boolean;
+  driveFileId?: string;
+  syncUpdatedAtMs?: number;
+  lastSyncedAtMs?: number;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
 }
@@ -54,6 +57,11 @@ export interface NoteDocument {
   baseFontSize: number;
   wordCount: number;
   isPinned: boolean;
+  driveFileId?: string;
+  driveModifiedTime?: string;
+  syncUpdatedAtMs?: number;
+  lastSyncedAtMs?: number;
+  syncBaseUpdatedAtMs?: number;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
 }
@@ -153,6 +161,98 @@ export interface StorageLocationConfig {
   folderName: string;
   displayLabel: string;
   setupDone: boolean;
+}
+
+export type SyncStatus =
+  | 'disconnected'
+  | 'synced'
+  | 'syncing'
+  | 'offline'
+  | 'error'
+  | 'conflict';
+
+export interface GoogleAccountInfo {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string | null;
+}
+
+export interface DriveStorageQuota {
+  limitBytes: number;
+  usageBytes: number;
+  usageInDriveBytes: number;
+}
+
+export type SyncQueueOpType =
+  | 'upsertFolder'
+  | 'deleteFolder'
+  | 'upsertDoc'
+  | 'deleteDoc';
+
+export interface SyncQueueItem {
+  id: string;
+  accountId: string;
+  entityType: 'folder' | 'document';
+  entityId: string;
+  op: SyncQueueOpType;
+  updatedAtMs: number;
+}
+
+export interface SyncTombstone {
+  key: string; // `${accountId}:${entityType}:${entityId}`
+  accountId: string;
+  entityType: 'folder' | 'document';
+  entityId: string;
+  deletedAtMs: number;
+}
+
+export interface DocumentRevision {
+  id: string;
+  accountId: string;
+  docId: string;
+  title: string;
+  originalFileName: string;
+  contentHtml: string;
+  tags: string[];
+  fontFamily: string;
+  baseFontSize: number;
+  savedAtMs: number;
+  source: 'local' | 'drive' | 'conflict-local' | 'conflict-drive';
+}
+
+export interface ConflictDocSnapshot {
+  title: string;
+  originalFileName: string;
+  contentHtml: string;
+  tags: string[];
+  fontFamily: string;
+  baseFontSize: number;
+  folderId: string;
+  updatedAtMs: number;
+  driveFileId?: string;
+  driveModifiedTime?: string;
+}
+
+export interface SyncConflict {
+  id: string; // `${accountId}:${docId}`
+  accountId: string;
+  docId: string;
+  title: string;
+  localVersion: ConflictDocSnapshot;
+  remoteVersion: ConflictDocSnapshot;
+  detectedAtMs: number;
+}
+
+export interface SyncStateSnapshot {
+  status: SyncStatus;
+  pendingCount: number;
+  conflictCount: number;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+  quota: DriveStorageQuota | null;
+  rootFolderUrl: string | null;
+  needsReconnect: boolean;
 }
 
 export interface NoteTemplate {

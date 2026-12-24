@@ -1,4 +1,14 @@
-import type { DocFileType, Folder, NoteDocument, PageMargins } from '../types';
+import type {
+  DocFileType,
+  DocumentRevision,
+  Folder,
+  NoteDocument,
+  PageMargins,
+  SyncConflict,
+  SyncQueueItem,
+  SyncQueueOpType,
+  SyncTombstone,
+} from '../types';
 import { DEFAULT_PAGE_MARGINS, LIMITS } from '../types';
 import {
   computeExcerpt,
@@ -10,17 +20,29 @@ import {
 } from './sanitize';
 
 const DB_NAME = 'my-notes-local-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_FOLDERS = 'folders';
 const STORE_DOCS = 'documents';
 const STORE_META = 'meta';
-const LOCAL_OWNER_ID = 'local-device';
+const STORE_SYNC_QUEUE = 'syncQueue';
+const STORE_TOMBSTONES = 'tombstones';
+const STORE_CONFLICTS = 'conflicts';
+const STORE_REVISIONS = 'revisions';
+export const LOCAL_OWNER_ID = 'local-device';
 const PAGE_MARGINS_KEY = 'my-notes-page-margins';
+
+const MAX_REVISIONS_PER_DOC = 15;
+const REVISION_MIN_INTERVAL_MS = 60 * 1000;
+
+let activeAccountId = LOCAL_OWNER_ID;
 
 type Listener<T> = (items: T[]) => void;
 
 const folderListeners = new Set<Listener<Folder>>();
 const docListeners = new Set<Listener<NoteDocument>>();
+const queueChangeListeners = new Set<(count: number) => void>();
+const conflictListeners = new Set<Listener<SyncConflict>>();
+const localMutationListeners = new Set<() => void>();
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -39,11 +61,38 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META);
       }
+      if (!db.objectStoreNames.contains(STORE_SYNC_QUEUE)) {
+        db.createObjectStore(STORE_SYNC_QUEUE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_TOMBSTONES)) {
+        db.createObjectStore(STORE_TOMBSTONES, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CONFLICTS)) {
+        db.createObjectStore(STORE_CONFLICTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_REVISIONS)) {
+        db.createObjectStore(STORE_REVISIONS, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('Failed to open local database'));
   });
   return dbPromise;
+}
+
+export function getActiveAccountId(): string {
+  return activeAccountId;
+}
+
+export function isCloudAccountActive(accountId = activeAccountId): boolean {
+  return Boolean(accountId && accountId !== LOCAL_OWNER_ID);
+}
+
+export async function setActiveAccountId(nextAccountId: string): Promise<void> {
+  const normalized = (nextAccountId || '').trim() || LOCAL_OWNER_ID;
+  if (normalized === activeAccountId) return;
+  activeAccountId = normalized;
+  await Promise.all([emitFolders(), emitDocs(), emitQueueCount(), emitConflicts()]);
 }
 
 export async function saveMeta<T>(key: string, value: T): Promise<void> {
@@ -135,6 +184,7 @@ async function putRecord<T>(storeName: string, record: T): Promise<void> {
 }
 
 async function putMany<T>(storeName: string, records: T[]): Promise<void> {
+  if (records.length === 0) return;
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
@@ -155,10 +205,12 @@ async function deleteRecord(storeName: string, id: string): Promise<void> {
   });
 }
 
-async function deleteMany(ops: { store: string; id: string }[]): Promise<void> {
+async function deleteManyByStore(ops: { store: string; id: string }[]): Promise<void> {
+  if (ops.length === 0) return;
+  const stores = Array.from(new Set(ops.map((o) => o.store)));
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_FOLDERS, STORE_DOCS], 'readwrite');
+    const tx = db.transaction(stores, 'readwrite');
     for (const op of ops) {
       tx.objectStore(op.store).delete(op.id);
     }
@@ -183,15 +235,41 @@ function hydrateDates<T extends { createdAt?: unknown; updatedAt?: unknown }>(it
   };
 }
 
+function matchesAccount(ownerId: string | undefined, accountId = activeAccountId): boolean {
+  const normalized = ownerId || LOCAL_OWNER_ID;
+  return normalized === accountId;
+}
+
 async function emitFolders() {
-  const list = (await getAll<Folder>(STORE_FOLDERS)).map(hydrateDates);
+  const all = await getAll<Folder>(STORE_FOLDERS);
+  const list = all.filter((f) => matchesAccount(f.ownerId)).map(hydrateDates);
   list.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
   folderListeners.forEach((fn) => fn(list));
 }
 
 async function emitDocs() {
-  const list = (await getAll<NoteDocument>(STORE_DOCS)).map(hydrateDates);
+  const all = await getAll<NoteDocument>(STORE_DOCS);
+  const list = all.filter((d) => matchesAccount(d.ownerId)).map(hydrateDates);
   docListeners.forEach((fn) => fn(list));
+}
+
+async function emitQueueCount() {
+  const all = await getAll<SyncQueueItem>(STORE_SYNC_QUEUE);
+  const count = all.filter((q) => q.accountId === activeAccountId).length;
+  queueChangeListeners.forEach((fn) => fn(count));
+}
+
+async function emitConflicts() {
+  const all = await getAll<SyncConflict>(STORE_CONFLICTS);
+  const list = all
+    .filter((c) => c.accountId === activeAccountId)
+    .sort((a, b) => b.detectedAtMs - a.detectedAtMs);
+  conflictListeners.forEach((fn) => fn(list));
+}
+
+function notifyLocalMutation() {
+  if (!isCloudAccountActive()) return;
+  localMutationListeners.forEach((fn) => fn());
 }
 
 export function subscribeLocalFolders(onData: Listener<Folder>): () => void {
@@ -210,6 +288,128 @@ export function subscribeLocalDocuments(onData: Listener<NoteDocument>): () => v
   };
 }
 
+export function subscribeSyncQueueCount(onCount: (count: number) => void): () => void {
+  queueChangeListeners.add(onCount);
+  void emitQueueCount();
+  return () => {
+    queueChangeListeners.delete(onCount);
+  };
+}
+
+export function subscribeSyncConflicts(onData: Listener<SyncConflict>): () => void {
+  conflictListeners.add(onData);
+  void emitConflicts();
+  return () => {
+    conflictListeners.delete(onData);
+  };
+}
+
+export function subscribeLocalMutations(onMutate: () => void): () => void {
+  localMutationListeners.add(onMutate);
+  return () => {
+    localMutationListeners.delete(onMutate);
+  };
+}
+
+async function enqueueSyncOp(
+  accountId: string,
+  entityType: 'folder' | 'document',
+  entityId: string,
+  op: SyncQueueOpType,
+  updatedAtMs: number,
+): Promise<void> {
+  if (!isCloudAccountActive(accountId)) return;
+  const item: SyncQueueItem = {
+    id: `${accountId}:${entityType}:${entityId}`,
+    accountId,
+    entityType,
+    entityId,
+    op,
+    updatedAtMs,
+  };
+  await putRecord(STORE_SYNC_QUEUE, item);
+  await emitQueueCount();
+  notifyLocalMutation();
+}
+
+async function recordTombstone(
+  accountId: string,
+  entityType: 'folder' | 'document',
+  entityId: string,
+  deletedAtMs: number,
+): Promise<void> {
+  if (!isCloudAccountActive(accountId)) return;
+  const t: SyncTombstone = {
+    key: `${accountId}:${entityType}:${entityId}`,
+    accountId,
+    entityType,
+    entityId,
+    deletedAtMs,
+  };
+  await putRecord(STORE_TOMBSTONES, t);
+}
+
+export async function saveDocumentRevision(
+  accountId: string,
+  docId: string,
+  snapshot: {
+    title: string;
+    originalFileName: string;
+    contentHtml: string;
+    tags: string[];
+    fontFamily: string;
+    baseFontSize: number;
+  },
+  source: DocumentRevision['source'],
+  options?: { force?: boolean },
+): Promise<void> {
+  const all = await getAll<DocumentRevision>(STORE_REVISIONS);
+  const existing = all
+    .filter((r) => r.accountId === accountId && r.docId === docId)
+    .sort((a, b) => b.savedAtMs - a.savedAtMs);
+
+  const now = Date.now();
+  if (
+    !options?.force &&
+    existing.length > 0 &&
+    existing[0].source === source &&
+    now - existing[0].savedAtMs < REVISION_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+
+  const rev: DocumentRevision = {
+    id: generateSafeId('rev'),
+    accountId,
+    docId,
+    title: snapshot.title,
+    originalFileName: snapshot.originalFileName,
+    contentHtml: sanitizeHtml(snapshot.contentHtml),
+    tags: normalizeTags(snapshot.tags),
+    fontFamily: snapshot.fontFamily,
+    baseFontSize: clampFontSize(snapshot.baseFontSize),
+    savedAtMs: now,
+    source,
+  };
+  await putRecord(STORE_REVISIONS, rev);
+
+  // Prune old revisions beyond limit
+  if (existing.length + 1 > MAX_REVISIONS_PER_DOC) {
+    const stale = existing.slice(MAX_REVISIONS_PER_DOC - 1);
+    await deleteManyByStore(stale.map((r) => ({ store: STORE_REVISIONS, id: r.id })));
+  }
+}
+
+export async function getRevisionsForDocument(
+  docId: string,
+  accountId = activeAccountId,
+): Promise<DocumentRevision[]> {
+  const all = await getAll<DocumentRevision>(STORE_REVISIONS);
+  return all
+    .filter((r) => r.accountId === accountId && r.docId === docId)
+    .sort((a, b) => b.savedAtMs - a.savedAtMs);
+}
+
 function clampFontSize(size: number): number {
   const num = Number.isFinite(size) ? Math.round(size) : 16;
   return Math.max(LIMITS.FONT_SIZE_MIN, Math.min(LIMITS.FONT_SIZE_MAX, num));
@@ -221,39 +421,51 @@ export async function localCreateFolder(input: {
   sortOrder?: number;
 }): Promise<string> {
   const id = generateSafeId('fld');
-  const now = new Date();
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const ownerId = activeAccountId;
   const folder: Folder = {
     id,
-    ownerId: LOCAL_OWNER_ID,
+    ownerId,
     name: input.name.trim().slice(0, LIMITS.FOLDER_NAME_MAX),
     parentId: (input.parentId || '').trim(),
     sortOrder: Math.max(0, Math.min(LIMITS.SORT_ORDER_MAX, Math.round(input.sortOrder ?? 0))),
     isPinned: false,
+    syncUpdatedAtMs: nowMs,
     createdAt: now,
     updatedAt: now,
   };
   await putRecord(STORE_FOLDERS, folder);
+  await enqueueSyncOp(ownerId, 'folder', id, 'upsertFolder', nowMs);
   await emitFolders();
   return id;
 }
 
 export async function localRenameFolder(folder: Folder, newName: string): Promise<void> {
+  const nowMs = Date.now();
   const updated: Folder = {
     ...folder,
+    ownerId: folder.ownerId || activeAccountId,
     name: newName.trim().slice(0, LIMITS.FOLDER_NAME_MAX),
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_FOLDERS, updated);
+  await enqueueSyncOp(updated.ownerId, 'folder', updated.id, 'upsertFolder', nowMs);
   await emitFolders();
 }
 
 export async function localTogglePinFolder(folder: Folder): Promise<void> {
+  const nowMs = Date.now();
   const updated: Folder = {
     ...folder,
+    ownerId: folder.ownerId || activeAccountId,
     isPinned: !folder.isPinned,
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_FOLDERS, updated);
+  await enqueueSyncOp(updated.ownerId, 'folder', updated.id, 'upsertFolder', nowMs);
   await emitFolders();
 }
 
@@ -261,12 +473,16 @@ export async function localMoveFolder(folder: Folder, newParentId: string): Prom
   if (newParentId === folder.id) {
     throw new Error('A folder cannot be moved inside itself.');
   }
+  const nowMs = Date.now();
   const updated: Folder = {
     ...folder,
+    ownerId: folder.ownerId || activeAccountId,
     parentId: newParentId.trim(),
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_FOLDERS, updated);
+  await enqueueSyncOp(updated.ownerId, 'folder', updated.id, 'upsertFolder', nowMs);
   await emitFolders();
 }
 
@@ -275,6 +491,8 @@ export async function localDeleteFolderCascade(
   allFolders: Folder[],
   allDocs: NoteDocument[],
 ): Promise<void> {
+  const ownerId = activeAccountId;
+  const nowMs = Date.now();
   const toDelete = new Set<string>([folderId]);
   const queue = [folderId];
   while (queue.length > 0) {
@@ -288,12 +506,18 @@ export async function localDeleteFolderCascade(
   }
   const ops: { store: string; id: string }[] = [];
   for (const d of allDocs) {
-    if (toDelete.has(d.folderId)) ops.push({ store: STORE_DOCS, id: d.id });
+    if (toDelete.has(d.folderId)) {
+      ops.push({ store: STORE_DOCS, id: d.id });
+      await recordTombstone(ownerId, 'document', d.id, nowMs);
+      await enqueueSyncOp(ownerId, 'document', d.id, 'deleteDoc', nowMs);
+    }
   }
   for (const fid of toDelete) {
     ops.push({ store: STORE_FOLDERS, id: fid });
+    await recordTombstone(ownerId, 'folder', fid, nowMs);
+    await enqueueSyncOp(ownerId, 'folder', fid, 'deleteFolder', nowMs);
   }
-  await deleteMany(ops);
+  await deleteManyByStore(ops);
   await emitFolders();
   await emitDocs();
 }
@@ -309,12 +533,14 @@ export async function localCreateDocument(input: {
   baseFontSize?: number;
 }): Promise<string> {
   const id = generateSafeId('doc');
+  const ownerId = activeAccountId;
   const title = (input.title || 'Untitled Note').trim().slice(0, LIMITS.DOC_TITLE_MAX) || 'Untitled Note';
   const contentHtml = sanitizeHtml(input.contentHtml || '<p></p>');
-  const now = new Date();
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
   const docItem: NoteDocument = {
     id,
-    ownerId: LOCAL_OWNER_ID,
+    ownerId,
     folderId: (input.folderId || '').trim(),
     title,
     fileType: input.fileType,
@@ -329,10 +555,12 @@ export async function localCreateDocument(input: {
     baseFontSize: clampFontSize(input.baseFontSize ?? 16),
     wordCount: computeWordCount(contentHtml),
     isPinned: false,
+    syncUpdatedAtMs: nowMs,
     createdAt: now,
     updatedAt: now,
   };
   await putRecord(STORE_DOCS, docItem);
+  await enqueueSyncOp(ownerId, 'document', id, 'upsertDoc', nowMs);
   await emitDocs();
   return id;
 }
@@ -350,12 +578,34 @@ export async function localSaveDocument(
   },
 ): Promise<void> {
   const existingList = await getAll<NoteDocument>(STORE_DOCS);
-  const current = existingList.find((d) => d.id === docId);
+  const current = existingList.find((d) => d.id === docId && matchesAccount(d.ownerId));
   if (!current) return;
+
+  const ownerId = current.ownerId || activeAccountId;
   const title = (patch.title || 'Untitled Note').trim().slice(0, LIMITS.DOC_TITLE_MAX) || 'Untitled Note';
   const contentHtml = sanitizeHtml(patch.contentHtml || '');
+  const nowMs = Date.now();
+
+  // Save throttled recoverable revision before overwriting when content actually changed
+  if (current.contentHtml !== contentHtml || current.title !== title) {
+    await saveDocumentRevision(
+      ownerId,
+      docId,
+      {
+        title: current.title,
+        originalFileName: current.originalFileName,
+        contentHtml: current.contentHtml,
+        tags: current.tags,
+        fontFamily: current.fontFamily,
+        baseFontSize: current.baseFontSize,
+      },
+      'local',
+    );
+  }
+
   const updated: NoteDocument = {
     ...current,
+    ownerId,
     title,
     fileType: patch.fileType,
     originalFileName:
@@ -368,37 +618,53 @@ export async function localSaveDocument(
     fontFamily: (patch.fontFamily || 'Source Serif 4').slice(0, LIMITS.FONT_FAMILY_MAX),
     baseFontSize: clampFontSize(patch.baseFontSize),
     wordCount: computeWordCount(contentHtml),
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_DOCS, updated);
+  await enqueueSyncOp(ownerId, 'document', docId, 'upsertDoc', nowMs);
   await emitDocs();
 }
 
 export async function localTogglePinDocument(docItem: NoteDocument): Promise<void> {
+  const nowMs = Date.now();
+  const ownerId = docItem.ownerId || activeAccountId;
   const updated: NoteDocument = {
     ...docItem,
+    ownerId,
     isPinned: !docItem.isPinned,
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_DOCS, updated);
+  await enqueueSyncOp(ownerId, 'document', docItem.id, 'upsertDoc', nowMs);
   await emitDocs();
 }
 
 export async function localMoveDocument(docId: string, targetFolderId: string): Promise<void> {
   const existingList = await getAll<NoteDocument>(STORE_DOCS);
-  const current = existingList.find((d) => d.id === docId);
+  const current = existingList.find((d) => d.id === docId && matchesAccount(d.ownerId));
   if (!current) return;
+  const nowMs = Date.now();
+  const ownerId = current.ownerId || activeAccountId;
   const updated: NoteDocument = {
     ...current,
+    ownerId,
     folderId: targetFolderId.trim(),
-    updatedAt: new Date(),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
   };
   await putRecord(STORE_DOCS, updated);
+  await enqueueSyncOp(ownerId, 'document', docId, 'upsertDoc', nowMs);
   await emitDocs();
 }
 
 export async function localDeleteDocument(docId: string): Promise<void> {
+  const ownerId = activeAccountId;
+  const nowMs = Date.now();
   await deleteRecord(STORE_DOCS, docId);
+  await recordTombstone(ownerId, 'document', docId, nowMs);
+  await enqueueSyncOp(ownerId, 'document', docId, 'deleteDoc', nowMs);
   await emitDocs();
 }
 
@@ -409,7 +675,9 @@ export async function localSeedStarter(): Promise<{
   literaryTermsId: string;
   voiceId: string;
 }> {
-  const now = new Date();
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const ownerId = activeAccountId;
   const subjectsId = generateSafeId('fld');
   const litId = generateSafeId('fld');
   const literaryTermsId = generateSafeId('fld');
@@ -438,11 +706,15 @@ export async function localSeedStarter(): Promise<{
     STORE_FOLDERS,
     rawFolders.map((f) => ({
       ...f,
-      ownerId: LOCAL_OWNER_ID,
+      ownerId,
+      syncUpdatedAtMs: nowMs,
       createdAt: now,
       updatedAt: now,
     })),
   );
+  for (const f of rawFolders) {
+    await enqueueSyncOp(ownerId, 'folder', f.id, 'upsertFolder', nowMs);
+  }
 
   await localCreateDocument({
     folderId: literaryTermsId,
@@ -494,6 +766,163 @@ export async function localSeedStarter(): Promise<{
 
   await emitFolders();
   return { subjectsId, litId, gramId, literaryTermsId, voiceId };
+}
+
+export async function countLocalDeviceItems(): Promise<{ folders: number; documents: number }> {
+  const [folders, docs] = await Promise.all([
+    getAll<Folder>(STORE_FOLDERS),
+    getAll<NoteDocument>(STORE_DOCS),
+  ]);
+  return {
+    folders: folders.filter((f) => matchesAccount(f.ownerId, LOCAL_OWNER_ID)).length,
+    documents: docs.filter((d) => matchesAccount(d.ownerId, LOCAL_OWNER_ID)).length,
+  };
+}
+
+export async function copyLocalLibraryToAccount(
+  targetAccountId: string,
+): Promise<{ foldersCopied: number; docsCopied: number }> {
+  if (!isCloudAccountActive(targetAccountId)) {
+    throw new Error('Sign in with Google first to copy offline notes.');
+  }
+  const [allFolders, allDocs] = await Promise.all([
+    getAll<Folder>(STORE_FOLDERS),
+    getAll<NoteDocument>(STORE_DOCS),
+  ]);
+  const srcFolders = allFolders.filter((f) => matchesAccount(f.ownerId, LOCAL_OWNER_ID));
+  const srcDocs = allDocs.filter((d) => matchesAccount(d.ownerId, LOCAL_OWNER_ID));
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+
+  const idMap = new Map<string, string>();
+  for (const f of srcFolders) {
+    idMap.set(f.id, generateSafeId('fld'));
+  }
+
+  const newFolders: Folder[] = srcFolders.map((f) => ({
+    ...f,
+    id: idMap.get(f.id)!,
+    ownerId: targetAccountId,
+    parentId: f.parentId ? idMap.get(f.parentId) || '' : '',
+    driveFileId: undefined,
+    syncUpdatedAtMs: nowMs,
+    lastSyncedAtMs: undefined,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  const newDocs: NoteDocument[] = srcDocs.map((d) => ({
+    ...d,
+    id: generateSafeId('doc'),
+    ownerId: targetAccountId,
+    folderId: d.folderId ? idMap.get(d.folderId) || '' : '',
+    driveFileId: undefined,
+    driveModifiedTime: undefined,
+    syncUpdatedAtMs: nowMs,
+    lastSyncedAtMs: undefined,
+    syncBaseUpdatedAtMs: undefined,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  await putMany(STORE_FOLDERS, newFolders);
+  await putMany(STORE_DOCS, newDocs);
+  for (const f of newFolders) {
+    await enqueueSyncOp(targetAccountId, 'folder', f.id, 'upsertFolder', nowMs);
+  }
+  for (const d of newDocs) {
+    await enqueueSyncOp(targetAccountId, 'document', d.id, 'upsertDoc', nowMs);
+  }
+
+  if (activeAccountId === targetAccountId) {
+    await emitFolders();
+    await emitDocs();
+  }
+  return { foldersCopied: newFolders.length, docsCopied: newDocs.length };
+}
+
+// === Sync Engine Database Helpers ===
+
+export async function getAccountSyncSnapshot(accountId: string): Promise<{
+  folders: Folder[];
+  documents: NoteDocument[];
+  queue: SyncQueueItem[];
+  tombstones: SyncTombstone[];
+  conflicts: SyncConflict[];
+}> {
+  const [allFolders, allDocs, allQueue, allTombs, allConflicts] = await Promise.all([
+    getAll<Folder>(STORE_FOLDERS),
+    getAll<NoteDocument>(STORE_DOCS),
+    getAll<SyncQueueItem>(STORE_SYNC_QUEUE),
+    getAll<SyncTombstone>(STORE_TOMBSTONES),
+    getAll<SyncConflict>(STORE_CONFLICTS),
+  ]);
+  return {
+    folders: allFolders.filter((f) => matchesAccount(f.ownerId, accountId)).map(hydrateDates),
+    documents: allDocs.filter((d) => matchesAccount(d.ownerId, accountId)).map(hydrateDates),
+    queue: allQueue.filter((q) => q.accountId === accountId),
+    tombstones: allTombs.filter((t) => t.accountId === accountId),
+    conflicts: allConflicts.filter((c) => c.accountId === accountId),
+  };
+}
+
+export async function syncApplyChanges(
+  accountId: string,
+  changes: {
+    upsertFolders?: Folder[];
+    deleteFolderIds?: string[];
+    upsertDocs?: NoteDocument[];
+    deleteDocIds?: string[];
+    upsertTombstones?: SyncTombstone[];
+    clearQueueIds?: string[];
+  },
+): Promise<void> {
+  if (changes.upsertFolders?.length) {
+    await putMany(STORE_FOLDERS, changes.upsertFolders);
+  }
+  if (changes.upsertDocs?.length) {
+    await putMany(STORE_DOCS, changes.upsertDocs);
+  }
+  if (changes.upsertTombstones?.length) {
+    await putMany(STORE_TOMBSTONES, changes.upsertTombstones);
+  }
+
+  const deletes: { store: string; id: string }[] = [];
+  for (const id of changes.deleteFolderIds || []) {
+    deletes.push({ store: STORE_FOLDERS, id });
+  }
+  for (const id of changes.deleteDocIds || []) {
+    deletes.push({ store: STORE_DOCS, id });
+  }
+  for (const id of changes.clearQueueIds || []) {
+    deletes.push({ store: STORE_SYNC_QUEUE, id });
+  }
+  if (deletes.length) {
+    await deleteManyByStore(deletes);
+  }
+
+  if (accountId === activeAccountId) {
+    await Promise.all([emitFolders(), emitDocs(), emitQueueCount()]);
+  }
+}
+
+export async function syncSaveConflict(conflict: SyncConflict): Promise<void> {
+  await putRecord(STORE_CONFLICTS, conflict);
+  if (conflict.accountId === activeAccountId) {
+    await emitConflicts();
+  }
+}
+
+export async function syncDeleteConflict(conflictId: string): Promise<void> {
+  await deleteRecord(STORE_CONFLICTS, conflictId);
+  await emitConflicts();
+}
+
+export async function getConflictsForAccount(accountId: string): Promise<SyncConflict[]> {
+  const all = await getAll<SyncConflict>(STORE_CONFLICTS);
+  return all
+    .filter((c) => c.accountId === accountId)
+    .sort((a, b) => b.detectedAtMs - a.detectedAtMs);
 }
 
 export function exportLibraryBackupJson(folders: Folder[], documents: NoteDocument[]) {
@@ -549,14 +978,16 @@ export async function restoreLibraryFromBackupJson(
     throw new Error('This backup file is missing folders or documents data.');
   }
 
-  const now = new Date();
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const ownerId = activeAccountId;
   const folderRecords: Folder[] = [];
   for (const raw of data.folders) {
     const f = raw as Partial<Folder>;
     if (!f || typeof f.id !== 'string' || typeof f.name !== 'string') continue;
     folderRecords.push({
       id: f.id.slice(0, LIMITS.ID_MAX),
-      ownerId: LOCAL_OWNER_ID,
+      ownerId,
       name: f.name.trim().slice(0, LIMITS.FOLDER_NAME_MAX) || 'Untitled Folder',
       parentId: typeof f.parentId === 'string' ? f.parentId.trim() : '',
       sortOrder:
@@ -564,6 +995,7 @@ export async function restoreLibraryFromBackupJson(
           ? Math.max(0, Math.min(LIMITS.SORT_ORDER_MAX, Math.round(f.sortOrder)))
           : 0,
       isPinned: Boolean(f.isPinned),
+      syncUpdatedAtMs: nowMs,
       createdAt: now,
       updatedAt: now,
     });
@@ -577,7 +1009,7 @@ export async function restoreLibraryFromBackupJson(
     const contentHtml = sanitizeHtml(typeof d.contentHtml === 'string' ? d.contentHtml : '<p></p>');
     docRecords.push({
       id: d.id.slice(0, LIMITS.ID_MAX),
-      ownerId: LOCAL_OWNER_ID,
+      ownerId,
       folderId: typeof d.folderId === 'string' ? d.folderId.trim() : '',
       title,
       fileType: 'docx',
@@ -592,6 +1024,7 @@ export async function restoreLibraryFromBackupJson(
       baseFontSize: clampFontSize(typeof d.baseFontSize === 'number' ? d.baseFontSize : 16),
       wordCount: computeWordCount(contentHtml),
       isPinned: Boolean(d.isPinned),
+      syncUpdatedAtMs: nowMs,
       createdAt: now,
       updatedAt: now,
     });
@@ -599,13 +1032,18 @@ export async function restoreLibraryFromBackupJson(
 
   if (folderRecords.length > 0) {
     await putMany(STORE_FOLDERS, folderRecords);
+    for (const f of folderRecords) {
+      await enqueueSyncOp(ownerId, 'folder', f.id, 'upsertFolder', nowMs);
+    }
   }
   if (docRecords.length > 0) {
     await putMany(STORE_DOCS, docRecords);
+    for (const d of docRecords) {
+      await enqueueSyncOp(ownerId, 'document', d.id, 'upsertDoc', nowMs);
+    }
   }
 
   await emitFolders();
   await emitDocs();
   return { foldersCount: folderRecords.length, documentsCount: docRecords.length };
 }
-

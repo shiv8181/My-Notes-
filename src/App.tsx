@@ -1,17 +1,21 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
+  ChevronRight,
   FileText,
   Folder as FolderIcon,
-  FolderPlus,
   Loader2,
+  PanelLeft,
   Plus,
   Search,
-  Upload,
+  Settings,
 } from 'lucide-react';
 import { buildDocxBlob, importDocxFile } from './lib/docxService';
 import {
   collectLocalDescendantFolderIds,
+  copyLocalLibraryToAccount,
+  countLocalDeviceItems,
   exportLibraryBackupJson,
+  LOCAL_OWNER_ID,
   loadPageMargins,
   localCreateDocument,
   localCreateFolder,
@@ -26,9 +30,25 @@ import {
   localTogglePinFolder,
   restoreLibraryFromBackupJson,
   savePageMargins,
+  setActiveAccountId,
   subscribeLocalDocuments,
   subscribeLocalFolders,
+  subscribeLocalMutations,
+  subscribeSyncConflicts,
+  subscribeSyncQueueCount,
 } from './lib/localDb';
+import {
+  initDriveAuth,
+  signInToGoogleDrive,
+  signOutGoogleDrive,
+  switchGoogleAccount,
+} from './lib/driveAuth';
+import {
+  loadAccountSyncMeta,
+  resolveSyncConflict,
+  restoreRevisionToDocument,
+  runDriveSync,
+} from './lib/driveSyncEngine';
 import {
   loadStorageLocationConfig,
   saveDocxToChosenLocation,
@@ -37,18 +57,23 @@ import {
 } from './lib/fileSync';
 import type {
   DocFileType,
+  DocumentRevision,
   Folder,
+  GoogleAccountInfo,
   NavTab,
   NoteDocument,
   NoteTemplate,
   PageMargins,
   StorageLocationConfig,
+  SyncConflict,
+  SyncStateSnapshot,
 } from './types';
 import { ensureDocxExtension, formatRelativeDate } from './lib/sanitize';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SetupLocationPage } from './components/SetupLocationPage';
 import { SettingsModal } from './components/SettingsModal';
-import { WorkspaceHeader } from './components/WorkspaceHeader';
+import { ConflictResolutionModal } from './components/ConflictResolutionModal';
+import { SidebarPanel, SlideDrawer } from './components/SlideDrawer';
 import { BottomNav } from './components/BottomNav';
 import { FolderTree } from './components/FolderTree';
 import { HomeView } from './components/HomeView';
@@ -79,6 +104,7 @@ function WorkspaceApp() {
   );
   const [pageMargins, setPageMargins] = useState<PageMargins>(() => loadPageMargins());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [folders, setFolders] = useState<Folder[]>([]);
   const [documents, setDocuments] = useState<NoteDocument[]>([]);
@@ -96,9 +122,42 @@ function WorkspaceApp() {
   const [importing, setImporting] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
+  const [googleAccount, setGoogleAccount] = useState<GoogleAccountInfo | null>(null);
+  const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const [conflictModalState, setConflictModalState] = useState<{
+    open: boolean;
+    tab: 'conflicts' | 'history';
+  }>({ open: false, tab: 'conflicts' });
+  const [offlineLibraryCount, setOfflineLibraryCount] = useState<{
+    folders: number;
+    documents: number;
+  }>({ folders: 0, documents: 0 });
+  const [syncState, setSyncState] = useState<SyncStateSnapshot>({
+    status: 'disconnected',
+    pendingCount: 0,
+    conflictCount: 0,
+    lastSyncedAt: null,
+    lastError: null,
+    quota: null,
+    rootFolderUrl: null,
+    needsReconnect: false,
+  });
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingImportFolderRef = useRef<string>('');
   const initializedExpandRef = useRef(false);
+  const edgeTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pageMarginsRef = useRef<PageMargins>(pageMargins);
+  const googleAccountRef = useRef<GoogleAccountInfo | null>(googleAccount);
+  const syncDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    pageMarginsRef.current = pageMargins;
+  }, [pageMargins]);
+
+  useEffect(() => {
+    googleAccountRef.current = googleAccount;
+  }, [googleAccount]);
 
   const showNotice = useCallback((msg: string) => {
     setStatusNotice(msg);
@@ -106,6 +165,78 @@ function WorkspaceApp() {
       setStatusNotice((cur) => (cur === msg ? null : cur));
     }, 3000);
   }, []);
+
+  const patchSyncState = useCallback((patch: Partial<SyncStateSnapshot>) => {
+    setSyncState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const refreshOfflineCount = useCallback(async () => {
+    try {
+      const counts = await countLocalDeviceItems();
+      setOfflineLibraryCount(counts);
+    } catch {
+      // Ignore transient DB read errors
+    }
+  }, []);
+
+  const triggerDriveSync = useCallback(
+    async (accountOverride?: GoogleAccountInfo | null) => {
+      const acct = accountOverride === undefined ? googleAccountRef.current : accountOverride;
+      if (!acct) return;
+      await runDriveSync(acct, pageMarginsRef.current, patchSyncState);
+    },
+    [patchSyncState],
+  );
+
+  // Google Auth session listener & account-level local DB partitioning
+  useEffect(() => {
+    void refreshOfflineCount();
+    const unsubAuth = initDriveAuth({
+      onAccountChange: (account, hasToken) => {
+        setGoogleAccount(account);
+        const nextOwnerId = account?.uid || LOCAL_OWNER_ID;
+
+        // Reset view selection when switching accounts so items never bleed across accounts
+        setSelectedFolderId('');
+        setActiveDocId(null);
+        initializedExpandRef.current = false;
+
+        void setActiveAccountId(nextOwnerId).then(async () => {
+          await refreshOfflineCount();
+          if (!account) {
+            setSyncState({
+              status: 'disconnected',
+              pendingCount: 0,
+              conflictCount: 0,
+              lastSyncedAt: null,
+              lastError: null,
+              quota: null,
+              rootFolderUrl: null,
+              needsReconnect: false,
+            });
+            return;
+          }
+
+          const meta = await loadAccountSyncMeta(account.uid);
+          patchSyncState({
+            lastSyncedAt: meta.lastSyncedAt,
+            rootFolderUrl: meta.rootFolderUrl,
+            needsReconnect: !hasToken,
+            status: !navigator.onLine
+              ? 'offline'
+              : hasToken
+                ? 'syncing'
+                : 'disconnected',
+          });
+
+          if (hasToken && navigator.onLine) {
+            void runDriveSync(account, pageMarginsRef.current, patchSyncState);
+          }
+        });
+      },
+    });
+    return unsubAuth;
+  }, [patchSyncState, refreshOfflineCount]);
 
   // Offline-only mode: always subscribe to local IndexedDB after folder setup completes
   useEffect(() => {
@@ -142,18 +273,91 @@ function WorkspaceApp() {
       handleFoldersUpdate(list);
       foldersLoaded = true;
       markReady();
+      if (!googleAccountRef.current) {
+        void refreshOfflineCount();
+      }
     });
     const unsubDocs = subscribeLocalDocuments((list) => {
       setDocuments(list);
       docsLoaded = true;
       markReady();
+      if (!googleAccountRef.current) {
+        void refreshOfflineCount();
+      }
+    });
+    const unsubQueue = subscribeSyncQueueCount((pendingCount) => {
+      setSyncState((prev) => ({ ...prev, pendingCount }));
+    });
+    const unsubConflicts = subscribeSyncConflicts((list) => {
+      setConflicts(list);
+      setSyncState((prev) => ({
+        ...prev,
+        conflictCount: list.length,
+        status: list.length > 0 ? 'conflict' : prev.status === 'conflict' ? 'synced' : prev.status,
+      }));
     });
 
     return () => {
       unsubFolders();
       unsubDocs();
+      unsubQueue();
+      unsubConflicts();
     };
-  }, [storageConfig.setupDone]);
+  }, [storageConfig.setupDone, refreshOfflineCount]);
+
+  // Automatic background/foreground sync triggers when a Google account is connected
+  useEffect(() => {
+    if (!googleAccount) return;
+
+    const handleOnline = () => {
+      patchSyncState({ lastError: null });
+      void triggerDriveSync(googleAccount);
+    };
+
+    const handleOffline = () => {
+      setSyncState((prev) => ({
+        ...prev,
+        status: prev.conflictCount > 0 ? 'conflict' : 'offline',
+      }));
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void triggerDriveSync(googleAccount);
+      }
+    };
+
+    const unsubMutations = subscribeLocalMutations(() => {
+      if (!navigator.onLine) return;
+      if (syncDebounceRef.current) {
+        window.clearTimeout(syncDebounceRef.current);
+      }
+      syncDebounceRef.current = window.setTimeout(() => {
+        void triggerDriveSync(googleAccount);
+      }, 4000);
+    });
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void triggerDriveSync(googleAccount);
+      }
+    }, 2 * 60 * 1000);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      if (syncDebounceRef.current) {
+        window.clearTimeout(syncDebounceRef.current);
+      }
+      window.clearInterval(intervalId);
+      unsubMutations();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [googleAccount, patchSyncState, triggerDriveSync]);
 
   const folderById = useMemo(
     () => new Map(folders.map((f) => [f.id, f])),
@@ -467,6 +671,79 @@ function WorkspaceApp() {
     showNotice(`Synced ${result.synced} .docx files to ${result.locationLabel}`);
   };
 
+  const handleGoogleSignIn = async () => {
+    const { account } = await signInToGoogleDrive();
+    setGoogleAccount(account);
+    await setActiveAccountId(account.uid);
+    await refreshOfflineCount();
+    const meta = await loadAccountSyncMeta(account.uid);
+    patchSyncState({
+      lastSyncedAt: meta.lastSyncedAt,
+      rootFolderUrl: meta.rootFolderUrl,
+      needsReconnect: false,
+      lastError: null,
+    });
+    await triggerDriveSync(account);
+    showNotice(`Connected Google Drive for ${account.email}`);
+  };
+
+  const handleGoogleSwitchAccount = async () => {
+    const { account } = await switchGoogleAccount();
+    setSelectedFolderId('');
+    setActiveDocId(null);
+    initializedExpandRef.current = false;
+    setGoogleAccount(account);
+    await setActiveAccountId(account.uid);
+    await refreshOfflineCount();
+    const meta = await loadAccountSyncMeta(account.uid);
+    patchSyncState({
+      lastSyncedAt: meta.lastSyncedAt,
+      rootFolderUrl: meta.rootFolderUrl,
+      needsReconnect: false,
+      lastError: null,
+    });
+    await triggerDriveSync(account);
+    showNotice(`Switched to ${account.email}`);
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutGoogleDrive();
+    setGoogleAccount(null);
+    setSelectedFolderId('');
+    setActiveDocId(null);
+    initializedExpandRef.current = false;
+    await setActiveAccountId(LOCAL_OWNER_ID);
+    await refreshOfflineCount();
+    showNotice('Signed out. Offline notes are still on this device.');
+  };
+
+  const handleDriveSyncNow = async () => {
+    if (!googleAccount) return;
+    await triggerDriveSync(googleAccount);
+  };
+
+  const handleCopyOfflineToDrive = async () => {
+    if (!googleAccount) return;
+    const { foldersCopied, docsCopied } = await copyLocalLibraryToAccount(googleAccount.uid);
+    showNotice(`Copied ${foldersCopied} folders and ${docsCopied} .docx notes to Google Drive queue`);
+    await triggerDriveSync(googleAccount);
+  };
+
+  const handleResolveConflict = async (
+    conflict: SyncConflict,
+    choice: 'local' | 'remote' | 'both',
+  ) => {
+    await resolveSyncConflict(conflict, choice);
+    if (googleAccount && navigator.onLine) {
+      await triggerDriveSync(googleAccount);
+    }
+  };
+
+  const handleRestoreRevision = async (revision: DocumentRevision) => {
+    await restoreRevisionToDocument(revision);
+    showNotice('Document restored from version history');
+  };
+
   // First-launch save location setup page (replaces online login gate)
   if (!storageConfig.setupDone) {
     return <SetupLocationPage onComplete={handleSetupComplete} />;
@@ -487,8 +764,72 @@ function WorkspaceApp() {
         })()
       : null;
 
+  const handleEdgeTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (drawerOpen) return;
+    const t = e.touches[0];
+    if (!t) return;
+    // Start tracking only when touch begins near the left edge
+    if (t.clientX <= 36) {
+      edgeTouchStartRef.current = { x: t.clientX, y: t.clientY };
+    } else {
+      edgeTouchStartRef.current = null;
+    }
+  };
+
+  const handleEdgeTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = edgeTouchStartRef.current;
+    edgeTouchStartRef.current = null;
+    if (!start) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = Math.abs(t.clientY - start.y);
+    if (dx >= 48 && dy < 72) {
+      setDrawerOpen(true);
+    }
+  };
+
+  const sharedSidebarProps = {
+    activeTab,
+    onSelectTab: handleSelectTab,
+    searchQuery,
+    onSearchChange: setSearchQuery,
+    storageLabel: storageConfig.displayLabel,
+    onOpenSettings: () => setSettingsOpen(true),
+    onNewFolder: (parentId: string) => setModal({ type: 'createFolder', parentId }),
+    onNewDocument: (folderId: string, fileType: DocFileType = 'docx') =>
+      setModal({ type: 'createDoc', folderId, fileType }),
+    onImportDocx: triggerImportDocx,
+    onLoadStarter: () => void handleLoadStarter(),
+    seeding,
+    dataLoading,
+    folders,
+    documents,
+    expandedIds,
+    onToggleExpand: toggleExpand,
+    selectedFolderId,
+    activeDocId,
+    onSelectFolder: handleSelectFolder,
+    onOpenDocument: handleOpenDocument,
+    onRenameFolder: (folder: Folder) => setModal({ type: 'renameFolder', folder }),
+    onMoveFolder: (folder: Folder) => setModal({ type: 'moveFolder', folder }),
+    onTogglePinFolder: (folder: Folder) => void handlePinFolder(folder),
+    onDeleteFolder: (folder: Folder) => setModal({ type: 'deleteFolder', folder }),
+    onMoveDocument: (docItem: NoteDocument) => setModal({ type: 'moveDoc', doc: docItem }),
+    onDeleteDocument: (docItem: NoteDocument) => setModal({ type: 'deleteDoc', doc: docItem }),
+    onTogglePinDocument: (docItem: NoteDocument) => void handlePinDoc(docItem),
+    isEditorOpen: Boolean(activeDoc),
+    syncState,
+    googleEmail: googleAccount?.email || null,
+    onOpenConflicts: () => setConflictModalState({ open: true, tab: 'conflicts' }),
+  };
+
   return (
-    <div className="min-h-screen h-screen flex flex-col bg-[#F6F8FB] overflow-hidden app-shell">
+    <div
+      onTouchStart={handleEdgeTouchStart}
+      onTouchEnd={handleEdgeTouchEnd}
+      className="min-h-screen h-screen flex flex-col bg-[#F6F8FB] overflow-hidden app-shell"
+    >
       {/* Hidden .docx file input for Import .docx */}
       <input
         ref={fileInputRef}
@@ -498,111 +839,90 @@ function WorkspaceApp() {
         onChange={handleFileInputChange}
       />
 
-      {/* Deep Slate-Navy Top Header */}
-      <WorkspaceHeader
-        activeTab={activeTab}
-        onSelectTab={handleSelectTab}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onNewFolder={() => setModal({ type: 'createFolder', parentId: selectedFolderId })}
-        onNewDocument={() =>
-          setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'docx' })
-        }
-        onImportDocx={() => triggerImportDocx(selectedFolderId)}
-        isEditorOpen={Boolean(activeDoc)}
+      {/* Slide-out Left Drawer (mobile/tablet always + desktop Focus Mode) */}
+      <SlideDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        {...sharedSidebarProps}
       />
+
+      {/* Subtle Left-Edge Pull Tab to discover and open the immersive drawer */}
+      {!drawerOpen && (
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Slide open navigation drawer"
+          title="Open menu & folders (or swipe from left edge)"
+          className={`fixed left-0 top-[44%] -translate-y-1/2 z-30 w-4.5 h-16 rounded-r-full bg-[#1A2538]/18 hover:bg-[#1A2538]/40 active:bg-[#1A2538]/55 backdrop-blur-sm border border-l-0 border-white/40 flex items-center justify-center text-[#1A2538]/75 hover:text-white transition-all shadow-sm no-print ${
+            focusMode ? '' : 'lg:hidden'
+          }`}
+        >
+          <ChevronRight className="w-3 h-3" strokeWidth={2.5} />
+        </button>
+      )}
 
       {/* Main Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Persistent Sidebar Folder Tree */}
+        {/* Desktop Persistent Sidebar (holds brand, search, nav, quick create, and folder tree) */}
         {!focusMode && (
           <aside className="hidden lg:flex w-72 xl:w-80 flex-col bg-white border-r border-slate-200 shrink-0 no-print">
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => handleSelectFolder('')}
-                className="text-xs font-semibold text-slate-600 hover:text-[#131C2B] transition-colors"
-              >
-                Folders &amp; Sections
-              </button>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setModal({ type: 'createFolder', parentId: '' })}
-                  title="New root folder"
-                  aria-label="New root folder"
-                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-500 hover:text-[#131C2B] hover:bg-slate-100 transition-colors"
-                >
-                  <FolderPlus className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => triggerImportDocx(selectedFolderId)}
-                  title="Import .docx"
-                  aria-label="Import .docx"
-                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-500 hover:text-[#1D5FA7] hover:bg-slate-100 transition-colors"
-                >
-                  <Upload className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto thin-scroll px-2 py-2.5">
-              {dataLoading ? (
-                <div className="space-y-2.5 px-2 py-2">
-                  {[1, 2, 3, 4, 5].map((n) => (
-                    <div key={n} className="h-7 rounded-md bg-slate-100 animate-pulse" />
-                  ))}
-                </div>
-              ) : folders.length === 0 && documents.length === 0 ? (
-                <div className="px-3 py-6 text-center">
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    No folders yet. Load the Literature &amp; Grammar starter structure or create your own.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadStarter()}
-                    disabled={seeding}
-                    className="mt-3 w-full h-8 rounded-lg bg-[#1A2538] text-white text-xs font-medium hover:bg-[#23324A] disabled:opacity-60"
-                  >
-                    {seeding ? 'Loading…' : 'Load Starter Folders'}
-                  </button>
-                </div>
-              ) : (
-                <FolderTree
-                  folders={folders}
-                  documents={documents}
-                  expandedIds={expandedIds}
-                  onToggleExpand={toggleExpand}
-                  selectedFolderId={selectedFolderId}
-                  activeDocId={activeDocId}
-                  onSelectFolder={handleSelectFolder}
-                  onOpenDocument={handleOpenDocument}
-                  onCreateSubfolder={(parentId) =>
-                    setModal({ type: 'createFolder', parentId })
-                  }
-                  onCreateDocument={(folderId, fileType = 'docx') =>
-                    setModal({ type: 'createDoc', folderId, fileType })
-                  }
-                  onImportDocx={triggerImportDocx}
-                  onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
-                  onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                  onTogglePinFolder={(folder) => void handlePinFolder(folder)}
-                  onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
-                  onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
-                  onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                  onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
-                  compact
-                  showDocuments
-                />
-              )}
-            </div>
+            <SidebarPanel {...sharedSidebarProps} />
           </aside>
         )}
 
         {/* Main Content Viewport */}
-        <main className="flex-1 min-w-0 overflow-y-auto thin-scroll">
+        <main
+          className={`flex-1 min-w-0 overflow-y-auto thin-scroll ${
+            activeDoc ? '' : 'pt-safe'
+          }`}
+        >
+          {/* Compact mobile top strip on browse tabs only (no dark navy bar!) */}
+          {!activeDoc && !searchResults && (
+            <div className="lg:hidden sticky top-0 z-20 bg-[#F6F8FB]/92 backdrop-blur-md border-b border-slate-200/70 px-3 h-12 flex items-center justify-between gap-2 no-print">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Open menu"
+                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-[#1A2538] flex items-center justify-center shrink-0"
+                >
+                  <PanelLeft className="w-4.5 h-4.5" />
+                </button>
+                <span className="text-sm font-semibold text-[#131C2B] truncate capitalize">
+                  {activeTab === 'folders' ? 'My Notes' : activeTab}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Search notes and folders"
+                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-slate-600 flex items-center justify-center"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModal({ type: 'createDoc', folderId: selectedFolderId, fileType: 'docx' })
+                  }
+                  className="h-8 px-2.5 rounded-lg bg-[#D49A2A] hover:bg-[#C28A20] text-[#131C2B] text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
+                  <span>New</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Settings"
+                  className="w-8.5 h-8.5 rounded-lg hover:bg-slate-200/70 text-slate-600 flex items-center justify-center"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {importing && (
             <div className="bg-[#EBF2FA] border-b border-[#1D5FA7]/20 px-4 py-2 text-xs text-[#1D5FA7] flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -708,6 +1028,8 @@ function WorkspaceApp() {
               onDelete={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
               focusMode={focusMode}
               onToggleFocusMode={() => setFocusMode((v) => !v)}
+              onOpenDrawer={() => setDrawerOpen(true)}
+              onOpenHistory={() => setConflictModalState({ open: true, tab: 'history' })}
             />
           ) : dataLoading ? (
             <div className="max-w-4xl mx-auto px-6 py-10 space-y-4">
@@ -945,8 +1267,8 @@ function WorkspaceApp() {
           title={`Delete “${modal.folder.name}”?`}
           description={
             deleteFolderStats.subCount > 0 || deleteFolderStats.docCount > 0
-              ? `This will permanently delete this folder along with ${deleteFolderStats.subCount} subfolder${deleteFolderStats.subCount === 1 ? '' : 's'} and ${deleteFolderStats.docCount} document${deleteFolderStats.docCount === 1 ? '' : 's'} inside it.`
-              : 'This empty folder will be permanently deleted.'
+              ? `This will permanently delete this folder along with ${deleteFolderStats.subCount} subfolder${deleteFolderStats.subCount === 1 ? '' : 's'} and ${deleteFolderStats.docCount} document${deleteFolderStats.docCount === 1 ? '' : 's'} inside it${googleAccount ? ' from this device and Google Drive' : ''}.`
+              : `This empty folder will be permanently deleted${googleAccount ? ' from this device and Google Drive' : ''}.`
           }
           confirmLabel="Delete Folder"
           onConfirm={async () => {
@@ -971,7 +1293,7 @@ function WorkspaceApp() {
       {modal?.type === 'deleteDoc' && (
         <ConfirmDeleteModal
           title={`Delete “${modal.doc.title}”?`}
-          description="This document will be permanently removed from your library."
+          description={`This document will be permanently removed from your library${googleAccount ? ' and moved to Trash in Google Drive on the next sync' : ''}.`}
           confirmLabel="Delete Document"
           onConfirm={async () => {
             await localDeleteDocument(modal.doc.id);
@@ -987,6 +1309,18 @@ function WorkspaceApp() {
           storageConfig={storageConfig}
           pageMargins={pageMargins}
           documentCount={documents.length}
+          googleAccount={googleAccount}
+          syncState={syncState}
+          offlineLibraryCount={offlineLibraryCount}
+          onGoogleSignIn={handleGoogleSignIn}
+          onGoogleSwitchAccount={handleGoogleSwitchAccount}
+          onGoogleSignOut={handleGoogleSignOut}
+          onDriveSyncNow={handleDriveSyncNow}
+          onOpenConflicts={() => {
+            setSettingsOpen(false);
+            setConflictModalState({ open: true, tab: 'conflicts' });
+          }}
+          onCopyOfflineToDrive={handleCopyOfflineToDrive}
           onChangeStorageConfig={(next) => {
             setStorageConfig(next);
             showNotice(`Save folder: ${next.displayLabel}`);
@@ -996,6 +1330,18 @@ function WorkspaceApp() {
           onBackupLibrary={handleBackupLibrary}
           onRestoreBackup={handleRestoreBackup}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {conflictModalState.open && (
+        <ConflictResolutionModal
+          conflicts={conflicts}
+          initialTab={conflictModalState.tab}
+          activeDocId={activeDoc?.id || null}
+          activeDocTitle={activeDoc?.title}
+          onResolveConflict={handleResolveConflict}
+          onRestoreRevision={handleRestoreRevision}
+          onClose={() => setConflictModalState((prev) => ({ ...prev, open: false }))}
         />
       )}
     </div>

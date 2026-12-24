@@ -96,9 +96,11 @@ export function SetupLocationPage({ onComplete }: SetupLocationPageProps) {
   return (
     <div className="min-h-screen bg-[#F6F8FB] flex flex-col">
       {/* Navy header matching the app */}
-      <header className="bg-gradient-to-b from-[#1A2538] to-[#23324A] text-white px-5 h-14 flex items-center gap-2.5 border-b border-white/10">
-        <BookOpen className="w-5 h-5 text-[#E8B85A] shrink-0" />
-        <span className="text-[17px] font-semibold tracking-tight">My Notes</span>
+      <header className="bg-gradient-to-b from-[#1A2538] to-[#23324A] text-white border-b border-white/10 pt-safe">
+        <div className="px-5 h-14 flex items-center gap-2.5">
+          <BookOpen className="w-5 h-5 text-[#E8B85A] shrink-0" />
+          <span className="text-[17px] font-semibold tracking-tight">My Notes</span>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-6">

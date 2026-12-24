@@ -168,7 +168,11 @@
   background: #94A3B8;
 }
 
-/* Safe-area bottom padding for mobile nav */
+/* Safe-area padding for immersive mobile viewports */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }

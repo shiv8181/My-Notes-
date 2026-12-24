@@ -94,25 +94,64 @@ jobs:
           </resources>
           EOF
 
-      - name: Configure optional persistent signing keystore
+      - name: Configure or generate Android debug signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          KEYSTORE_PATH="${SIGNING_KEYSTORE:-$HOME/.android/debug.keystore}"
+          KEYTOOL_PASS="${KEYSTORE_PASS:-android}"
+          KEYTOOL_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+          KEYTOOL_KEY_PASS="${KEY_PASS:-$KEYTOOL_PASS}"
+
+          mkdir -p "$(dirname "$KEYSTORE_PATH")"
+
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Using persistent signing keystore from GitHub Secrets."
-            KEYTOOL_PASS="${KEYSTORE_PASS:-android}"
-            KEYTOOL_ALIAS="${KEY_ALIAS:-androiddebugkey}"
-            echo "SIGNING_KEYSTORE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
-            echo "SIGNING_PASS=$KEYTOOL_PASS" >> "$GITHUB_ENV"
-            echo "SIGNING_ALIAS=$KEYTOOL_ALIAS" >> "$GITHUB_ENV"
+            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+            echo "Using persistent signing keystore from GitHub Secrets at $KEYSTORE_PATH"
+          elif [ ! -f "$KEYSTORE_PATH" ]; then
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KEYTOOL_PASS" \
+              -alias "$KEYTOOL_ALIAS" \
+              -keypass "$KEYTOOL_KEY_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated standard Android debug keystore at $KEYSTORE_PATH"
+            echo "Tip: Save a keystore in GitHub Secret ANDROID_KEYSTORE_BASE64 so your SHA-1 stays permanent across builds."
           else
-            echo "No ANDROID_KEYSTORE_BASE64 secret found; Gradle will generate a debug keystore."
-            echo "Tip: Save a keystore in GitHub Secrets so your SHA-1 stays permanent across APK builds."
+            echo "Using existing signing keystore at $KEYSTORE_PATH"
           fi
+
+          echo "SIGNING_KEYSTORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "SIGNING_PASS=$KEYTOOL_PASS" >> "$GITHUB_ENV"
+          echo "SIGNING_ALIAS=$KEYTOOL_ALIAS" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_PASS=$KEYTOOL_KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Pin APK debug signing to configured keystore
+        run: |
+          cat >> android/app/build.gradle << 'EOF'
+
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file(System.getenv("SIGNING_KEYSTORE") ?: "${System.properties['user.home']}/.android/debug.keystore")
+                      storePassword System.getenv("SIGNING_PASS") ?: "android"
+                      keyAlias System.getenv("SIGNING_ALIAS") ?: "androiddebugkey"
+                      keyPassword System.getenv("SIGNING_KEY_PASS") ?: "android"
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                  }
+              }
+          }
+          EOF
 
       - name: Build installable debug APK
         working-directory: android
@@ -125,13 +164,25 @@ jobs:
           KEYSTORE_PATH="${SIGNING_KEYSTORE:-$HOME/.android/debug.keystore}"
           KEYSTORE_PASS="${SIGNING_PASS:-android}"
           KEY_ALIAS="${SIGNING_ALIAS:-androiddebugkey}"
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+
           echo "=== Android OAuth Configuration ==="
           echo "Package Name : com.mynotes.litgrammar"
-          if [ -f "$KEYSTORE_PATH" ]; then
-            keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" \
+          echo "Keystore     : $KEYSTORE_PATH"
+          echo ""
+          echo "--- Keystore Fingerprints ---"
+          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" \
+            | grep -E "SHA1:|SHA256:"
+
+          echo ""
+          echo "--- Signed APK Verification ---"
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -f "$APK_PATH" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH" \
+              | grep -iE "SHA-1 digest:|SHA-256 digest:" || true
+          elif [ -f "$APK_PATH" ]; then
+            keytool -printcert -jarfile "$APK_PATH" \
               | grep -E "SHA1:|SHA256:" || true
-          else
-            echo "Debug keystore not found at $KEYSTORE_PATH"
           fi
 
       - name: Prepare APK artifact

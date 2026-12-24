@@ -6,20 +6,27 @@ import {
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
 import type { GoogleAccountInfo } from '../types';
 import { auth, DRIVE_SCOPES, googleProvider, WEB_OAUTH_CLIENT_ID } from './firebase';
+import { loadMeta, saveMeta } from './localDb';
 
-// Access token is kept STRICTLY in memory — never in localStorage or sessionStorage.
+// Non-sensitive profile metadata only (NO access tokens or ID tokens are ever persisted).
+const NATIVE_ACCOUNT_META_KEY = 'native-google-account-profile';
+
+// Access token is kept STRICTLY in memory — never in localStorage, sessionStorage, or IndexedDB.
 let cachedAccessToken: string | null = null;
 let tokenExpiresAtMs = 0;
 let isSigningIn = false;
 let isRenewingToken = false;
 let nativeInitialized = false;
+let nativeAccount: GoogleAccountInfo | null = null;
+
+type AuthChangeCallback = (account: GoogleAccountInfo | null, hasToken: boolean) => void;
+const nativeAuthListeners = new Set<AuthChangeCallback>();
 
 const TOKEN_TTL_BUFFER_MS = 50 * 60 * 1000; // Refresh proactively after ~50 min
 
@@ -32,7 +39,7 @@ function getWebClientId(): string {
   return envClientId || WEB_OAUTH_CLIENT_ID;
 }
 
-function toAccountInfo(user: User): GoogleAccountInfo {
+function toAccountInfoFromFirebase(user: User): GoogleAccountInfo {
   return {
     uid: user.uid,
     email: user.email || '',
@@ -41,9 +48,20 @@ function toAccountInfo(user: User): GoogleAccountInfo {
   };
 }
 
+function sanitizeUid(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  return cleaned ? `google_${cleaned}` : 'google_user';
+}
+
 function cacheAccessToken(token: string): void {
   cachedAccessToken = token;
   tokenExpiresAtMs = Date.now() + TOKEN_TTL_BUFFER_MS;
+}
+
+function notifyNativeListeners(account: GoogleAccountInfo | null, hasToken: boolean): void {
+  for (const cb of nativeAuthListeners) {
+    cb(account, hasToken);
+  }
 }
 
 async function ensureNativeGoogleInitialized(): Promise<void> {
@@ -60,9 +78,10 @@ async function ensureNativeGoogleInitialized(): Promise<void> {
 }
 
 function mapNativeAuthError(err: unknown): Error {
-  const raw = err as { code?: string; message?: string };
-  const code = raw?.code || '';
-  const msg = raw?.message || '';
+  const raw = err as { code?: string; message?: string; errorMessage?: string };
+  const code = String(raw?.code || '');
+  const msg = String(raw?.message || raw?.errorMessage || (typeof err === 'string' ? err : ''));
+  const detail = [code, msg].filter(Boolean).join(' — ');
 
   if (
     code === NativeGoogleErrorCode.SignInCanceled ||
@@ -75,19 +94,19 @@ function mapNativeAuthError(err: unknown): Error {
       'No Google account found on this device. Add a Google account in Android Settings and try again.',
     );
   }
-  if (code === NativeGoogleErrorCode.ProviderConfigurationError) {
+  if (
+    code === NativeGoogleErrorCode.ProviderConfigurationError ||
+    msg.includes('28444') ||
+    msg.includes('DEVELOPER_ERROR') ||
+    msg.includes('Account reauth failed') ||
+    msg.includes('[16]') ||
+    msg.includes('10:')
+  ) {
     return new Error(
-      'Google Sign-In is not configured for this Android APK signature (verify package name, SHA-1/SHA-256, and Web Client ID in Google Cloud Console).',
+      `Android Google Sign-In configuration mismatch. Verify package name (com.mynotes.litgrammar), APK SHA-1 fingerprint, and Web Client ID in Google Cloud Console. Details: ${detail || 'unknown'}`,
     );
   }
-  if (msg.includes('28444') || msg.includes('10') || msg.includes('DEVELOPER_ERROR')) {
-    return new Error(
-      'Android OAuth configuration mismatch. Confirm your package name (com.mynotes.litgrammar) and APK SHA-1 fingerprint are registered in Google Cloud Console.',
-    );
-  }
-  return err instanceof Error
-    ? err
-    : new Error(msg || 'Native Google sign-in failed. Please try again.');
+  return new Error(detail || 'Native Google sign-in failed. Please try again.');
 }
 
 function mapWebAuthError(err: unknown): Error {
@@ -130,13 +149,13 @@ export function hasActiveDriveToken(): boolean {
 }
 
 /**
- * Attempts silent native Google Drive access-token renewal on Android using
- * Android Identity AuthorizationClient (no re-login if user already granted scope).
- * On Web, returns null so the user can reconnect via the browser prompt.
+ * Silently renews the Google Drive access token on native Android using Google Play
+ * Services AuthorizationClient (no UI if the user already granted drive.file).
+ * Completely independent of Firebase Auth.
  */
 export async function renewDriveAccessToken(): Promise<string | null> {
   if (!isNativeAndroidAuth()) return null;
-  if (!auth.currentUser) return null;
+  if (!nativeAccount) return null;
   if (isSigningIn || isRenewingToken) return getDriveAccessToken();
 
   isRenewingToken = true;
@@ -156,8 +175,41 @@ export async function renewDriveAccessToken(): Promise<string | null> {
 }
 
 export function initDriveAuth(callbacks: {
-  onAccountChange: (account: GoogleAccountInfo | null, hasToken: boolean) => void;
+  onAccountChange: AuthChangeCallback;
 }): () => void {
+  // Native Android: 100% pure native Google Sign-In (zero Firebase Auth dependency)
+  if (isNativeAndroidAuth()) {
+    nativeAuthListeners.add(callbacks.onAccountChange);
+
+    let cancelled = false;
+    void loadMeta<GoogleAccountInfo>(NATIVE_ACCOUNT_META_KEY).then((saved) => {
+      if (cancelled) return;
+      if (!saved || !saved.uid) {
+        nativeAccount = null;
+        callbacks.onAccountChange(null, false);
+        return;
+      }
+      nativeAccount = saved;
+      // Immediately open the user's partitioned offline library while renewing Drive token in background
+      callbacks.onAccountChange(saved, hasActiveDriveToken());
+
+      if (!hasActiveDriveToken() && navigator.onLine) {
+        void renewDriveAccessToken().then((renewedToken) => {
+          if (cancelled || nativeAccount?.uid !== saved.uid) return;
+          if (renewedToken) {
+            callbacks.onAccountChange(saved, true);
+          }
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      nativeAuthListeners.delete(callbacks.onAccountChange);
+    };
+  }
+
+  // Web / Browser preview: keep existing browser popup flow separate
   return onAuthStateChanged(auth, (user: User | null) => {
     if (!user) {
       clearCachedDriveToken();
@@ -166,26 +218,13 @@ export function initDriveAuth(callbacks: {
     }
 
     if (hasActiveDriveToken()) {
-      callbacks.onAccountChange(toAccountInfo(user), true);
+      callbacks.onAccountChange(toAccountInfoFromFirebase(user), true);
       return;
     }
 
-    if (isSigningIn) {
-      return;
+    if (!isSigningIn) {
+      callbacks.onAccountChange(toAccountInfoFromFirebase(user), false);
     }
-
-    // On native Android, silently renew the drive.file access token from Play Services
-    // when reopening the app with a persisted Firebase Auth session.
-    if (isNativeAndroidAuth() && navigator.onLine) {
-      const account = toAccountInfo(user);
-      void renewDriveAccessToken().then((renewedToken) => {
-        if (auth.currentUser?.uid !== account.uid) return;
-        callbacks.onAccountChange(account, Boolean(renewedToken));
-      });
-      return;
-    }
-
-    callbacks.onAccountChange(toAccountInfo(user), false);
   });
 }
 
@@ -195,11 +234,8 @@ async function signInNativeAndroid(): Promise<{
 }> {
   await ensureNativeGoogleInitialized();
 
-  // Opens native Android Credential Manager Google account picker and requests drive.file scope
+  // Opens native Android Google account picker and requests drive.file scope
   const result = await GoogleSignIn.signIn();
-  if (!result?.idToken) {
-    throw new Error('Google Sign-In did not return an ID token.');
-  }
 
   let accessToken = result.accessToken;
   if (!accessToken) {
@@ -213,20 +249,20 @@ async function signInNativeAndroid(): Promise<{
     throw new Error('Could not obtain Google Drive permission. Please try again.');
   }
 
-  // Cache token before signInWithCredential so onAuthStateChanged immediately sees it
-  cacheAccessToken(accessToken);
+  const account: GoogleAccountInfo = {
+    uid: sanitizeUid(result.userId || result.email || 'user'),
+    email: result.email || '',
+    displayName: result.displayName || result.email || 'Google User',
+    photoURL: result.imageUrl || null,
+  };
 
-  try {
-    const credential = GoogleAuthProvider.credential(result.idToken, accessToken);
-    const firebaseResult = await signInWithCredential(auth, credential);
-    return {
-      account: toAccountInfo(firebaseResult.user),
-      accessToken,
-    };
-  } catch (err) {
-    clearCachedDriveToken();
-    throw err;
-  }
+  nativeAccount = account;
+  cacheAccessToken(accessToken);
+  // Save only non-sensitive display metadata so offline notes stay partitioned across restarts
+  await saveMeta<GoogleAccountInfo>(NATIVE_ACCOUNT_META_KEY, account);
+  notifyNativeListeners(account, true);
+
+  return { account, accessToken };
 }
 
 async function signInWebBrowser(options?: { forceAccountSelect?: boolean }): Promise<{
@@ -252,7 +288,7 @@ async function signInWebBrowser(options?: { forceAccountSelect?: boolean }): Pro
 
   cacheAccessToken(credential.accessToken);
   return {
-    account: toAccountInfo(result.user),
+    account: toAccountInfoFromFirebase(result.user),
     accessToken: credential.accessToken,
   };
 }
@@ -293,12 +329,16 @@ export async function switchGoogleAccount(): Promise<{
 export async function signOutGoogleDrive(): Promise<void> {
   clearCachedDriveToken();
   if (isNativeAndroidAuth()) {
+    nativeAccount = null;
+    await saveMeta<GoogleAccountInfo | null>(NATIVE_ACCOUNT_META_KEY, null);
     try {
       await ensureNativeGoogleInitialized();
       await GoogleSignIn.signOut();
     } catch {
-      // Always finish Firebase sign-out even if native credential state was already cleared
+      // Always finish sign-out cleanly even if native credential state was already cleared
     }
+    notifyNativeListeners(null, false);
+    return;
   }
   await signOut(auth);
 }

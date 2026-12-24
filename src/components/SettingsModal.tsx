@@ -93,15 +93,21 @@ export function SettingsModal({
   const [changingDir, setChangingDir] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [driveFeedback, setDriveFeedback] = useState<{
+    type: 'error' | 'info';
+    text: string;
+  } | null>(null);
 
   const handleGoogleAction = async (fn: () => Promise<void>, successMsg?: string) => {
     setDriveBusy(true);
     setFeedback(null);
+    setDriveFeedback(null);
     try {
       await fn();
-      if (successMsg) setFeedback(successMsg);
+      if (successMsg) setDriveFeedback({ type: 'info', text: successMsg });
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Google Drive action failed.');
+      const msg = err instanceof Error ? err.message : 'Google Drive action failed.';
+      setDriveFeedback({ type: 'error', text: msg });
     } finally {
       setDriveBusy(false);
     }
@@ -294,8 +300,20 @@ export function SettingsModal({
                       <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                     </svg>
                   )}
-                  <span>Sign in with Google</span>
+                  <span>{driveBusy ? 'Connecting…' : 'Sign in with Google'}</span>
                 </button>
+                {driveFeedback && (
+                  <p
+                    role={driveFeedback.type === 'error' ? 'alert' : 'status'}
+                    className={`text-[11px] rounded-lg px-2.5 py-2 leading-relaxed break-words border ${
+                      driveFeedback.type === 'error'
+                        ? 'text-red-700 bg-red-50 border-red-200'
+                        : 'text-[#131C2B] bg-[#FBF3DF] border-[#E8B85A]/50'
+                    }`}
+                  >
+                    {driveFeedback.text}
+                  </p>
+                )}
               </div>
             ) : (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
@@ -359,9 +377,16 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {syncState.lastError && (
-                  <p className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
-                    {syncState.lastError}
+                {(syncState.lastError || driveFeedback) && (
+                  <p
+                    role={syncState.lastError || driveFeedback?.type === 'error' ? 'alert' : 'status'}
+                    className={`text-[11px] rounded-lg px-2.5 py-2 leading-relaxed break-words border ${
+                      syncState.lastError || driveFeedback?.type === 'error'
+                        ? 'text-red-700 bg-red-50 border-red-200'
+                        : 'text-[#131C2B] bg-[#FBF3DF] border-[#E8B85A]/50'
+                    }`}
+                  >
+                    {driveFeedback?.text || syncState.lastError}
                   </p>
                 )}
 

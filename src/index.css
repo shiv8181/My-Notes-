@@ -109,6 +109,32 @@
   margin-bottom: 0.15em;
 }
 
+/* Single-column A4 Print View: prevent child margin-top from escaping .ProseMirror */
+.doc-editor-paged .ProseMirror {
+  display: flow-root;
+}
+
+/* Non-destructive A4 visual pagination spacers */
+.pm-page-gap {
+  display: block;
+  width: 100%;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+}
+
+.doc-editor.pm-measuring .pm-page-gap {
+  display: none !important;
+}
+
+.doc-editor.pm-measuring li[data-pm-li-gap] {
+  margin-top: 0 !important;
+}
+
 /* Word-style 2-column (left & right) writing layout */
 .doc-editor-cols-2 .ProseMirror {
   column-count: 2;
@@ -275,6 +301,27 @@
   background: #F1F5F9;
   border-radius: 4px;
   padding: 0.1em 0.35em;
+}
+
+.doc-editor pre {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  line-height: 1.55;
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  padding: 0.75em 0.95em;
+  margin: 0.85em 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.doc-editor pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
 }
 
 /* Subtle custom scrollbars */

@@ -294,16 +294,19 @@ export const PageBreak = Node.create({
 
 export interface PageGapDecoration {
   pos: number;
-  nodeSize: number;
-  marginTopPx: number;
+  gapPx: number;
+  kind?: 'widget' | 'li';
+  nodeSize?: number;
 }
 
 export const paginationPluginKey = new PluginKey<DecorationSet>('a4PaginationDecorations');
 
 /**
- * Non-destructive visual A4 pagination rendered via ProseMirror Node Decorations.
- * Because decorations live purely in the view layer, `editor.getHTML()`, Undo/Redo,
- * and cursor/IME selection are never polluted by page-break spacing.
+ * Non-destructive visual A4 pagination rendered via ProseMirror View Decorations.
+ * Uses block-level `.pm-page-gap` spacer widgets between top-level blocks (and
+ * optional `li` top margin when a long list spans a page boundary). Because
+ * decorations live purely in the view layer, `editor.getHTML()`, Undo/Redo,
+ * and document schema stay completely clean.
  */
 export const PaginationDecorations = Extension.create({
   name: 'paginationDecorations',
@@ -319,13 +322,38 @@ export const PaginationDecorations = Extension.create({
           apply(tr, oldSet) {
             const meta = tr.getMeta(paginationPluginKey) as PageGapDecoration[] | undefined;
             if (meta) {
-              const decos = meta
-                .filter((g) => g.marginTopPx > 0 && g.pos >= 0 && g.pos + g.nodeSize <= tr.doc.content.size)
-                .map((g) =>
-                  Decoration.node(g.pos, g.pos + g.nodeSize, {
-                    style: `margin-top: ${Math.round(g.marginTopPx)}px !important;`,
-                  }),
-                );
+              const decos: Decoration[] = [];
+              for (const g of meta) {
+                const rounded = Math.round(g.gapPx);
+                if (rounded <= 0 || g.pos < 0 || g.pos > tr.doc.content.size) continue;
+                if (g.kind === 'li' && g.nodeSize && g.pos + g.nodeSize <= tr.doc.content.size) {
+                  decos.push(
+                    Decoration.node(g.pos, g.pos + g.nodeSize, {
+                      'data-pm-li-gap': '1',
+                      style: `margin-top: ${rounded}px !important;`,
+                    }),
+                  );
+                } else {
+                  decos.push(
+                    Decoration.widget(
+                      g.pos,
+                      () => {
+                        const el = document.createElement('div');
+                        el.className = 'pm-page-gap';
+                        el.setAttribute('aria-hidden', 'true');
+                        el.contentEditable = 'false';
+                        el.style.height = `${rounded}px`;
+                        return el;
+                      },
+                      {
+                        side: -1,
+                        ignoreSelection: true,
+                        key: `pm-pg-${g.pos}-${rounded}`,
+                      },
+                    ),
+                  );
+                }
+              }
               return DecorationSet.create(tr.doc, decos);
             }
             if (tr.docChanged) {

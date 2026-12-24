@@ -98,6 +98,7 @@ import {
   type PageGapDecoration,
 } from '../lib/editorExtensions';
 import { exportOrSaveDocx, exportOrSavePdf } from '../lib/fileSync';
+import { formatPastedClipboardData } from '../lib/pasteFormatter';
 import {
   extractPlainText,
   normalizeTags,
@@ -370,7 +371,8 @@ export function DocumentEditor({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const paginateRafRef = useRef<number | null>(null);
-  const lastGapsRef = useRef<Map<number, number>>(new Map());
+  const lastGapsSigRef = useRef<string>('');
+  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const docIdRef = useRef(documentItem.id);
   const latestHtmlRef = useRef<string>(documentItem.contentHtml || '<p></p>');
   const isDirtyRef = useRef(false);
@@ -459,6 +461,27 @@ export function DocumentEditor({
         class: 'doc-editor focus:outline-none',
         spellcheck: 'true',
       },
+      handlePaste: (_view, event) => {
+        const dt = event.clipboardData;
+        if (!dt) return false;
+        const html = dt.getData('text/html') || '';
+        const text = dt.getData('text/plain') || '';
+        // Leave image-only pastes to default browser behavior
+        if (!html && !text) return false;
+
+        const formatted = formatPastedClipboardData(html, text);
+        if (!formatted) return false;
+
+        const activeEditor = editorRef.current;
+        if (!activeEditor || activeEditor.isDestroyed) return false;
+
+        event.preventDefault();
+        activeEditor.chain().focus().insertContent(formatted).run();
+        schedulePaginateRef.current();
+        // Second pass after browser settles large pasted layouts/images
+        window.setTimeout(() => schedulePaginateRef.current(), 80);
+        return true;
+      },
     },
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
@@ -482,13 +505,18 @@ export function DocumentEditor({
     },
   });
 
-  // Compute non-destructive A4 visual pagination using ProseMirror Node Decorations
+  useEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
+
+  // Compute exact, zero-drift A4 visual pagination using ProseMirror spacer widgets.
+  // Note: `.ProseMirror` sits inside the wrapper's `paddingTop: effTB`, so `editorTop`
+  // is already y = 0 of Page 1's printable area (page `p` covers [p * stride, p * stride + printableHeight]).
   const runPaginate = useCallback(() => {
     if (!editor || editor.isDestroyed) return;
     if (viewMode === 'reading' || columns === 2) {
-      const hadGaps = lastGapsRef.current.size > 0;
-      lastGapsRef.current = new Map();
-      if (hadGaps) {
+      if (lastGapsSigRef.current !== '') {
+        lastGapsSigRef.current = '';
         const tr = editor.state.tr.setMeta(paginationPluginKey, [] as PageGapDecoration[]);
         editor.view.dispatch(tr);
       }
@@ -503,89 +531,152 @@ export function DocumentEditor({
 
     const view = editor.view;
     const editorDom = view.dom as HTMLElement;
-    const editorTop = editorDom.getBoundingClientRect().top;
     const printableHeight = Math.max(96, pageHeight - effTB * 2);
     const nextGaps: PageGapDecoration[] = [];
-    const nextGapMap = new Map<number, number>();
     let cumulativeShift = 0;
-    let maxNaturalBottom = effTB;
+    let maxBottom = 0;
 
-    const doc = editor.state.doc;
-    let childIdx = 0;
-    let pendingBreakPush = 0;
-    let prevCumulativeShift = 0;
-    doc.forEach((node, pos) => {
-      const domNode = view.nodeDOM(pos);
-      if (!(domNode instanceof HTMLElement)) {
-        childIdx++;
-        return;
-      }
-      const prevGap = lastGapsRef.current.get(pos) ?? 0;
-      const rect = domNode.getBoundingClientRect();
-      // Remove all previously applied visual pagination gaps (prior siblings + this node)
-      const naturalTop = rect.top - editorTop - prevCumulativeShift - prevGap;
-      prevCumulativeShift += prevGap;
-      const naturalHeight = Math.max(0, rect.height);
-      const isExplicitBreak = node.type.name === 'pageBreak';
+    // Hide existing gap spacers synchronously during measurement so every node reports
+    // its true unshifted natural position with zero cumulative margin-collapse drift.
+    editorDom.classList.add('pm-measuring');
+    try {
+      const editorTop = editorDom.getBoundingClientRect().top;
+      const doc = editor.state.doc;
+      let childIdx = 0;
+      let pendingBreakTargetY: number | null = null;
+      let prevNaturalBottom = 0;
+      let prevMB = 0;
 
-      const shiftedTop = naturalTop + cumulativeShift;
-
-      if (isExplicitBreak) {
-        const currentPageIndex = Math.max(0, Math.floor((shiftedTop - effTB) / stride));
-        const nextPageTop = (currentPageIndex + 1) * stride + effTB;
-        pendingBreakPush = Math.max(0, nextPageTop - (shiftedTop + naturalHeight + 8));
-        maxNaturalBottom = Math.max(maxNaturalBottom, nextPageTop);
-        childIdx++;
-        return;
-      }
-
-      let addedGap = 0;
-      if (pendingBreakPush > 0) {
-        addedGap = pendingBreakPush;
-        pendingBreakPush = 0;
-        nextGaps.push({ pos, nodeSize: node.nodeSize, marginTopPx: addedGap });
-        nextGapMap.set(pos, addedGap);
-        cumulativeShift += addedGap;
-      } else {
-        const relTop = shiftedTop - effTB;
-        const pageIndex = Math.max(0, Math.floor(relTop / stride));
-        const yOnPage = relTop - pageIndex * stride;
-        const bottomOnPage = yOnPage + naturalHeight;
-
-        if (childIdx > 0 && naturalHeight < printableHeight && bottomOnPage > printableHeight + 1) {
-          addedGap = Math.max(0, stride - yOnPage);
-          nextGaps.push({ pos, nodeSize: node.nodeSize, marginTopPx: addedGap });
-          nextGapMap.set(pos, addedGap);
-          cumulativeShift += addedGap;
-        } else if (childIdx > 0 && yOnPage < 0) {
-          addedGap = Math.max(0, -yOnPage);
-          nextGaps.push({ pos, nodeSize: node.nodeSize, marginTopPx: addedGap });
-          nextGapMap.set(pos, addedGap);
-          cumulativeShift += addedGap;
+      doc.forEach((node, pos) => {
+        const domNode = view.nodeDOM(pos);
+        if (!(domNode instanceof HTMLElement)) {
+          childIdx++;
+          return;
         }
-      }
+        const rect = domNode.getBoundingClientRect();
+        const cs = window.getComputedStyle(domNode);
+        const currMT = parseFloat(cs.marginTop) || 0;
+        const currMB = parseFloat(cs.marginBottom) || 0;
+        const naturalTop = rect.top - editorTop;
+        const naturalBottom = rect.bottom - editorTop;
+        const naturalHeight = Math.max(0, rect.height);
+        const shiftedTop = naturalTop + cumulativeShift;
 
-      const finalBottom = shiftedTop + addedGap + naturalHeight;
-      if (finalBottom > maxNaturalBottom) maxNaturalBottom = finalBottom;
-      childIdx++;
-    });
+        const isExplicitBreak = node.type.name === 'pageBreak';
+        if (isExplicitBreak) {
+          const curPage = Math.max(0, Math.floor(shiftedTop / stride));
+          pendingBreakTargetY = (curPage + 1) * stride;
+          maxBottom = Math.max(maxBottom, pendingBreakTargetY + 1);
+          prevNaturalBottom = naturalBottom;
+          prevMB = currMB;
+          childIdx++;
+          return;
+        }
 
-    // Only dispatch decoration transaction when gap coordinates actually changed (prevents loops)
-    let changed = nextGapMap.size !== lastGapsRef.current.size;
-    if (!changed) {
-      nextGapMap.forEach((val, key) => {
-        if (Math.abs((lastGapsRef.current.get(key) ?? -1) - val) > 1) changed = true;
+        const pushBlockTo = (targetY: number) => {
+          const desiredShift = targetY - shiftedTop;
+          if (desiredShift <= 0.5) return;
+          const actualGap = Math.max(0, naturalTop - prevNaturalBottom);
+          const uncollapseBonus = Math.max(0, prevMB + currMT - actualGap);
+          const widgetHeight = Math.max(1, desiredShift - uncollapseBonus);
+          const actualShift = widgetHeight + uncollapseBonus;
+          nextGaps.push({ pos, gapPx: widgetHeight, kind: 'widget' });
+          cumulativeShift += actualShift;
+        };
+
+        if (pendingBreakTargetY !== null) {
+          pushBlockTo(pendingBreakTargetY);
+          pendingBreakTargetY = null;
+        } else if (childIdx > 0) {
+          const pageIndex = Math.max(0, Math.floor(shiftedTop / stride));
+          const yOnPage = shiftedTop - pageIndex * stride;
+          const bottomOnPage = yOnPage + naturalHeight;
+
+          const isList = node.type.name === 'bulletList' || node.type.name === 'orderedList';
+          if (yOnPage >= printableHeight - 1) {
+            pushBlockTo((pageIndex + 1) * stride);
+          } else if (isList && bottomOnPage > printableHeight + 1) {
+            // Paginate cleanly between list items so tall bullet/numbered lists never slice text
+            let liIdx = 0;
+            let prevLiMB = 0;
+            let pushedWholeList = false;
+
+            node.forEach((liNode, liOffset) => {
+              if (pushedWholeList) {
+                liIdx++;
+                return;
+              }
+              const liPos = pos + 1 + liOffset;
+              const liDom = view.nodeDOM(liPos);
+              if (!(liDom instanceof HTMLElement)) {
+                liIdx++;
+                return;
+              }
+              const liRect = liDom.getBoundingClientRect();
+              const liCs = window.getComputedStyle(liDom);
+              const currLiMT = parseFloat(liCs.marginTop) || 0;
+              const currLiMB = parseFloat(liCs.marginBottom) || 0;
+              const liShiftedTop = liRect.top - editorTop + cumulativeShift;
+              const liHeight = Math.max(0, liRect.height);
+              const liPage = Math.max(0, Math.floor(liShiftedTop / stride));
+              const liYOnPage = liShiftedTop - liPage * stride;
+              const liBottomOnPage = liYOnPage + liHeight;
+
+              if (
+                liIdx === 0 &&
+                liHeight <= printableHeight &&
+                liBottomOnPage > printableHeight + 1
+              ) {
+                pushBlockTo((liPage + 1) * stride);
+                pushedWholeList = true;
+              } else if (
+                liIdx > 0 &&
+                (liYOnPage >= printableHeight - 1 ||
+                  (liHeight <= printableHeight && liBottomOnPage > printableHeight + 1))
+              ) {
+                const desiredLiShift = (liPage + 1) * stride - liShiftedTop;
+                if (desiredLiShift > 0.5) {
+                  const newLiMT = Math.max(prevLiMB, currLiMT) + desiredLiShift;
+                  nextGaps.push({
+                    pos: liPos,
+                    nodeSize: liNode.nodeSize,
+                    gapPx: newLiMT,
+                    kind: 'li',
+                  });
+                  cumulativeShift += desiredLiShift;
+                }
+              }
+              prevLiMB = currLiMB;
+              liIdx++;
+            });
+          } else if (naturalHeight <= printableHeight && bottomOnPage > printableHeight + 1) {
+            pushBlockTo((pageIndex + 1) * stride);
+          } else if (yOnPage < -0.5) {
+            pushBlockTo(pageIndex * stride);
+          }
+        }
+
+        const finalBottom = naturalBottom + cumulativeShift;
+        if (finalBottom > maxBottom) maxBottom = finalBottom;
+        prevNaturalBottom = naturalBottom;
+        prevMB = currMB;
+        childIdx++;
       });
+    } finally {
+      editorDom.classList.remove('pm-measuring');
     }
 
-    if (changed) {
-      lastGapsRef.current = nextGapMap;
+    const nextSig = nextGaps
+      .map((g) => `${g.kind === 'li' ? 'l' : 'w'}:${g.pos}:${Math.round(g.gapPx)}`)
+      .join('|');
+
+    if (nextSig !== lastGapsSigRef.current) {
+      lastGapsSigRef.current = nextSig;
       const tr = editor.state.tr.setMeta(paginationPluginKey, nextGaps);
       view.dispatch(tr);
     }
 
-    const totalContentHeight = maxNaturalBottom + effTB;
-    const neededPages = Math.max(1, Math.ceil((totalContentHeight - 8) / stride));
+    const neededPages = Math.max(1, Math.floor(Math.max(0, maxBottom - 1) / stride) + 1);
     setPageCount((prev) => (prev === neededPages ? prev : neededPages));
   }, [editor, viewMode, columns, pageHeight, effTB, stride]);
 
@@ -605,7 +696,29 @@ export function DocumentEditor({
   // Trigger pagination when layout geometry changes
   useEffect(() => {
     schedulePaginate();
-  }, [pageWidth, pageMargins, viewMode, orientation, columns, schedulePaginate]);
+  }, [pageWidth, pageMargins, viewMode, orientation, columns, baseFontFamily, baseFontSize, schedulePaginate]);
+
+  // Re-paginate once custom webfonts or pasted/embedded images finish loading
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) schedulePaginateRef.current();
+      });
+    }
+    const edDom = editor && !editor.isDestroyed ? (editor.view.dom as HTMLElement) : null;
+    if (!edDom) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const onLoad = () => schedulePaginateRef.current();
+    edDom.addEventListener('load', onLoad, true);
+    return () => {
+      cancelled = true;
+      edDom.removeEventListener('load', onLoad, true);
+    };
+  }, [editor]);
 
   // Responsive container width observer for automatic Fit-to-Page A4 scaling
   useEffect(() => {
@@ -696,7 +809,7 @@ export function DocumentEditor({
     setColumns(nextLayout.columns);
     setCurrentPage(1);
     setActivePopover(null);
-    lastGapsRef.current = new Map();
+    lastGapsSigRef.current = '';
 
     const nextHtml = normalizeLegacyHtmlForEditor(sanitizeHtml(documentItem.contentHtml || '<p></p>'));
     latestHtmlRef.current = nextHtml;
@@ -2423,7 +2536,10 @@ export function DocumentEditor({
                     marginBottom: idx < pageCount - 1 ? `${PAGE_GAP_PX}px` : '0px',
                   }}
                 >
-                  <span className="absolute -bottom-4.5 right-1 text-[10px] font-medium text-slate-500 tabular-nums no-print">
+                  <span
+                    className="absolute right-1.5 flex items-center text-[10px] font-medium text-slate-500 tabular-nums no-print"
+                    style={{ top: `100%`, height: `${PAGE_GAP_PX}px` }}
+                  >
                     Page {idx + 1}
                   </span>
                 </div>
@@ -2432,7 +2548,9 @@ export function DocumentEditor({
 
             {/* TipTap ProseMirror blank writing surface directly over A4 pages */}
             <div
-              className={`absolute inset-0 z-10 cursor-text ${columns === 2 ? 'doc-editor-cols-2' : ''}`}
+              className={`absolute inset-0 z-10 cursor-text ${
+                columns === 2 ? 'doc-editor-cols-2' : 'doc-editor-paged'
+              }`}
               style={{
                 paddingTop: `${effTB}px`,
                 paddingBottom: `${effTB}px`,

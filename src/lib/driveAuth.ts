@@ -30,13 +30,19 @@ const nativeAuthListeners = new Set<AuthChangeCallback>();
 
 const TOKEN_TTL_BUFFER_MS = 50 * 60 * 1000; // Refresh proactively after ~50 min
 
+// Public Web application Client ID from the user's "My Notes" Google Cloud project (1054187628702),
+// paired with the Android OAuth client for com.mynotes.litgrammar. Not a secret.
+const ANDROID_WEB_CLIENT_ID =
+  '1054187628702-4b245rkpeligdn99fcfub2olvavvjvnh.apps.googleusercontent.com';
+
 export function isNativeAndroidAuth(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
 function getWebClientId(): string {
   const envClientId = (import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID as string | undefined)?.trim();
-  return envClientId || WEB_OAUTH_CLIENT_ID;
+  if (envClientId) return envClientId;
+  return isNativeAndroidAuth() ? ANDROID_WEB_CLIENT_ID : WEB_OAUTH_CLIENT_ID;
 }
 
 function toAccountInfoFromFirebase(user: User): GoogleAccountInfo {

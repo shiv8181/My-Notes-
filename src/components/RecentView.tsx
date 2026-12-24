@@ -64,7 +64,7 @@ export function RecentView({
   );
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 lg:pb-12 space-y-6">
+    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-[#131C2B]">Recent</h1>
         <p className="text-sm text-slate-500 mt-1">

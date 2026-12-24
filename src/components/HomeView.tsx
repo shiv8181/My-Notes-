@@ -170,7 +170,7 @@ export function HomeView({
   const totalDocx = documents.filter((d) => d.fileType === 'docx').length;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 lg:pb-12 space-y-8">
+    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 space-y-8">
       {/* Header & concise library metrics */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>

@@ -84,7 +84,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { SetupLocationPage } from './components/SetupLocationPage';
 import { SettingsModal } from './components/SettingsModal';
 import { ConflictResolutionModal } from './components/ConflictResolutionModal';
-import { SidebarPanel, SlideDrawer } from './components/SlideDrawer';
+import { SlideDrawer } from './components/SlideDrawer';
 import { BottomNav } from './components/BottomNav';
 import { HomeView } from './components/HomeView';
 import { FolderContentsView } from './components/FolderContentsView';
@@ -1008,13 +1008,6 @@ function WorkspaceApp() {
 
       {/* Main Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Persistent Sidebar (holds brand, nav, and folder tree) */}
-        {!focusMode && (
-          <aside className="hidden lg:flex w-72 xl:w-80 flex-col bg-white border-r border-slate-200 shrink-0 no-print">
-            <SidebarPanel {...sharedSidebarProps} />
-          </aside>
-        )}
-
         {/* Main Content Viewport */}
         <main
           className={`flex-1 min-w-0 overflow-y-auto thin-scroll ${
@@ -1036,9 +1029,7 @@ function WorkspaceApp() {
                 onClick={() => setDrawerOpen(true)}
                 aria-label="Open menu"
                 title="Open menu"
-                className={`w-10 h-10 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-[#131C2B] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(19,28,43,0.04)] transition-colors ${
-                  focusMode ? '' : 'lg:hidden'
-                }`}
+                className="w-10 h-10 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-[#131C2B] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(19,28,43,0.04)] transition-colors"
               >
                 <PanelLeft className="w-4.5 h-4.5" />
               </button>
@@ -1079,7 +1070,7 @@ function WorkspaceApp() {
 
           {/* Global Search Results */}
           {searchResults ? (
-            <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 pb-24 lg:pb-12 space-y-6">
+            <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 pb-24 space-y-6">
               <div className="flex items-center justify-between">
                 <h1 className="text-lg font-semibold text-[#131C2B] flex items-center gap-2">
                   <Search className="w-4.5 h-4.5 text-slate-400" />
@@ -1260,7 +1251,7 @@ function WorkspaceApp() {
       {statusNotice && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#1A2538] text-white text-xs font-medium shadow-lg no-print"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#1A2538] text-white text-xs font-medium shadow-lg no-print"
         >
           {statusNotice}
         </div>

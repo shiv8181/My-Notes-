@@ -70,6 +70,7 @@ interface NativeDynamicPaletteResult {
 
 interface DynamicThemeNativePlugin {
   getPalette(): Promise<NativeDynamicPaletteResult>;
+  setSystemBars(options: { backgroundColor: string; dark: boolean }): Promise<void>;
 }
 
 const DynamicThemeNative = registerPlugin<DynamicThemeNativePlugin>('DynamicTheme');
@@ -539,9 +540,27 @@ export async function applyDynamicTheme(
   rootEl.classList.toggle('pitch-black', source === 'preset' && prefs.accentPreset === 'black');
   writePaletteCssVars(activePalette);
 
+  const isPitchBlack = source === 'preset' && prefs.accentPreset === 'black';
+  const systemBarColor = darkMode
+    ? isPitchBlack
+      ? '#000000'
+      : activePalette.darkCanvas
+    : '#F6F8FB';
+
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', darkMode ? activePalette.darkCanvas : '#F6F8FB');
+    meta.setAttribute('content', systemBarColor);
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await DynamicThemeNative.setSystemBars({
+        backgroundColor: systemBarColor,
+        dark: darkMode,
+      });
+    } catch {
+      // ignore if older APK lacks setSystemBars
+    }
   }
 
   return {

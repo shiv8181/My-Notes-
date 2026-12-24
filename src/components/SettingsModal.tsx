@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   AlertTriangle,
+  Check,
   Cloud,
   CloudOff,
   Download,
@@ -10,21 +11,26 @@ import {
   HardDrive,
   Loader2,
   LogOut,
+  Moon,
+  Palette,
   RefreshCw,
-  SlidersHorizontal,
   Smartphone,
+  Sun,
   Upload,
   UserCheck,
   X,
 } from 'lucide-react';
-import {
-  MARGIN_PRESETS,
-  type GoogleAccountInfo,
-  type MarginPresetId,
-  type PageMargins,
-  type StorageLocationConfig,
-  type SyncStateSnapshot,
+import type {
+  GoogleAccountInfo,
+  StorageLocationConfig,
+  SyncStateSnapshot,
 } from '../types';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  type AppliedThemeStatus,
+  type ThemePreferences,
+} from '../lib/dynamicTheme';
 import {
   ensureAndroidStoragePermission,
   pickWebDirectory,
@@ -35,7 +41,6 @@ import {
 
 interface SettingsModalProps {
   storageConfig: StorageLocationConfig;
-  pageMargins: PageMargins;
   documentCount: number;
   googleAccount: GoogleAccountInfo | null;
   syncState: SyncStateSnapshot;
@@ -47,7 +52,11 @@ interface SettingsModalProps {
   onOpenConflicts: () => void;
   onCopyOfflineToDrive: () => Promise<void>;
   onChangeStorageConfig: (config: StorageLocationConfig) => void;
-  onChangePageMargins: (margins: PageMargins) => void;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  themePrefs: ThemePreferences;
+  themeStatus: AppliedThemeStatus;
+  onChangeThemePrefs: (prefs: ThemePreferences) => void;
   onSyncAllNow: () => Promise<void>;
   onBackupLibrary: () => void;
   onRestoreBackup: (file: File) => Promise<void>;
@@ -64,7 +73,6 @@ function formatBytes(bytes: number): string {
 
 export function SettingsModal({
   storageConfig,
-  pageMargins,
   documentCount,
   googleAccount,
   syncState,
@@ -76,7 +84,11 @@ export function SettingsModal({
   onOpenConflicts,
   onCopyOfflineToDrive,
   onChangeStorageConfig,
-  onChangePageMargins,
+  darkMode,
+  onToggleDarkMode,
+  themePrefs,
+  themeStatus,
+  onChangeThemePrefs,
   onSyncAllNow,
   onBackupLibrary,
   onRestoreBackup,
@@ -146,15 +158,6 @@ export function SettingsModal({
     syncState.quota && syncState.quota.limitBytes > 0
       ? Math.min(100, Math.round((syncState.quota.usageBytes / syncState.quota.limitBytes) * 100))
       : 0;
-
-  const applyPreset = (preset: Exclude<MarginPresetId, 'custom'>) => {
-    const p = MARGIN_PRESETS[preset];
-    onChangePageMargins({
-      preset,
-      topBottomPx: p.topBottomPx,
-      leftRightPx: p.leftRightPx,
-    });
-  };
 
   const handleAndroidTarget = async (mode: 'android-documents' | 'android-external' | 'internal') => {
     setChangingDir(true);
@@ -579,87 +582,143 @@ export function SettingsModal({
 
           <hr className="border-slate-100" />
 
-          {/* Section 2: Default Page Margins */}
-          <section className="space-y-3">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-[#1D5FA7]" />
-              <h3 className="text-sm font-semibold text-[#131C2B]">Page Margins</h3>
-            </div>
-            <p className="text-xs text-slate-500">
-              Applies to the editor page, printed pages, and exported <span className="font-mono">.docx</span> files.
-            </p>
-
-            <div className="grid grid-cols-3 gap-2">
-              {(['narrow', 'normal', 'wide'] as const).map((key) => {
-                const preset = MARGIN_PRESETS[key];
-                const active = pageMargins.preset === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => applyPreset(key)}
-                    className={`rounded-xl border px-3 py-2.5 text-center transition-colors ${
-                      active
-                        ? 'border-[#1A2538] bg-[#EEF2F7] text-[#131C2B]'
-                        : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold">{preset.label}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
-                      {preset.topBottomPx} / {preset.leftRightPx}px
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="space-y-3 pt-1">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600 font-medium">Top &amp; Bottom</span>
-                  <span className="tabular-nums font-semibold text-[#131C2B]">
-                    {pageMargins.topBottomPx}px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={8}
-                  max={96}
-                  step={2}
-                  value={pageMargins.topBottomPx}
-                  onChange={(e) =>
-                    onChangePageMargins({
-                      ...pageMargins,
-                      preset: 'custom',
-                      topBottomPx: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-[#1A2538]"
-                />
+          {/* Section 2: Appearance & Dynamic Accent Color */}
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-[#1D5FA7]" />
+                <h3 className="text-sm font-semibold text-[#131C2B]">
+                  Appearance &amp; Accent Color
+                </h3>
               </div>
+              {themeStatus.source === 'wallpaper' && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D5FA7]">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-black/15"
+                    style={{ backgroundColor: themeStatus.swatch }}
+                  />
+                  Wallpaper active
+                </span>
+              )}
+            </div>
 
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600 font-medium">Left &amp; Right</span>
-                  <span className="tabular-nums font-semibold text-[#131C2B]">
-                    {pageMargins.leftRightPx}px
-                  </span>
+            {/* Dark Mode toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {darkMode ? (
+                  <Moon className="w-4 h-4 text-[#C28A20] shrink-0" />
+                ) : (
+                  <Sun className="w-4 h-4 text-[#C28A20] shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#131C2B]">Dark Mode</p>
+                  <p className="text-[11px] text-slate-500">
+                    Document paper stays soft ivory for clear reading
+                  </p>
                 </div>
-                <input
-                  type="range"
-                  min={8}
-                  max={96}
-                  step={2}
-                  value={pageMargins.leftRightPx}
-                  onChange={(e) =>
-                    onChangePageMargins({
-                      ...pageMargins,
-                      preset: 'custom',
-                      leftRightPx: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-[#1A2538]"
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={darkMode}
+                aria-label="Toggle dark mode"
+                onClick={onToggleDarkMode}
+                className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 ${
+                  darkMode ? 'bg-[#1D5FA7]' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                    darkMode ? 'translate-x-4.5' : 'translate-x-0'
+                  }`}
                 />
+              </button>
+            </div>
+
+            {/* Android 12+ Wallpaper Dynamic Color toggle */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Smartphone className="w-4 h-4 text-[#1D5FA7] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#131C2B]">
+                    Match Phone Wallpaper
+                  </p>
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    {isNative
+                      ? themeStatus.wallpaperSupported
+                        ? 'Auto-matches your Android Material You wallpaper colors.'
+                        : 'Requires Android 12 or newer; uses selected accent below.'
+                      : 'Auto-matches wallpaper colors on the Android 12+ app; uses selected accent in browsers.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={themePrefs.useWallpaperAccent}
+                aria-label="Match phone wallpaper colors"
+                onClick={() =>
+                  onChangeThemePrefs({
+                    ...themePrefs,
+                    useWallpaperAccent: !themePrefs.useWallpaperAccent,
+                  })
+                }
+                className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 ${
+                  themePrefs.useWallpaperAccent ? 'bg-[#1D5FA7]' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                    themePrefs.useWallpaperAccent ? 'translate-x-4.5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Manual accent swatches */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium text-slate-500">
+                {themeStatus.source === 'wallpaper'
+                  ? 'Fallback accent color (when wallpaper colors are turned off)'
+                  : 'Accent color'}
+              </p>
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                {(Object.keys(ACCENT_PRESETS) as AccentPresetId[]).map((presetId) => {
+                  const preset = ACCENT_PRESETS[presetId];
+                  const selected =
+                    themePrefs.accentPreset === presetId && themeStatus.source !== 'wallpaper';
+                  return (
+                    <button
+                      key={presetId}
+                      type="button"
+                      onClick={() =>
+                        onChangeThemePrefs({
+                          ...themePrefs,
+                          useWallpaperAccent: false,
+                          accentPreset: presetId,
+                        })
+                      }
+                      title={preset.label}
+                      aria-label={`${preset.label} accent color`}
+                      aria-pressed={selected}
+                      className={`flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 transition-colors ${
+                        selected
+                          ? 'border-[#1A2538] bg-[#EEF2F7]'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className="w-6 h-6 rounded-full border border-slate-400/50 flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: preset.swatch }}
+                      >
+                        {selected && <Check className="w-3.5 h-3.5 text-white drop-shadow-xs" />}
+                      </span>
+                      <span className="text-[10px] font-medium text-slate-700 leading-tight text-center">
+                        {preset.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>

@@ -1,0 +1,401 @@
+import { Extension, Node, mergeAttributes } from '@tiptap/core';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    paragraphIndent: {
+      increaseIndent: () => ReturnType;
+      decreaseIndent: () => ReturnType;
+    };
+    pageBreak: {
+      insertPageBreak: () => ReturnType;
+    };
+    listStyles: {
+      setBulletListStyle: (listStyleType: string) => ReturnType;
+      setOrderedListStyle: (listStyleType: string) => ReturnType;
+    };
+  }
+}
+
+export interface ListStyleOption {
+  id: string;
+  label: string;
+  cssValue: string;
+  preview: string;
+}
+
+export const BULLET_LIST_STYLES: ListStyleOption[] = [
+  { id: 'disc', label: 'Solid dot', cssValue: 'disc', preview: '•' },
+  { id: 'circle', label: 'Open circle', cssValue: 'circle', preview: '○' },
+  { id: 'square', label: 'Square', cssValue: 'square', preview: '▪' },
+  { id: 'dash', label: 'Dash', cssValue: '"–  "', preview: '–' },
+  { id: 'arrow', label: 'Arrow', cssValue: '"▸  "', preview: '▸' },
+  { id: 'check', label: 'Checkmark', cssValue: '"✓  "', preview: '✓' },
+  { id: 'diamond', label: 'Diamond', cssValue: '"◆  "', preview: '◆' },
+];
+
+export const ORDERED_LIST_STYLES: ListStyleOption[] = [
+  { id: 'decimal', label: 'Numbers (1, 2, 3)', cssValue: 'decimal', preview: '1.' },
+  { id: 'lower-alpha', label: 'Lowercase (a, b, c)', cssValue: 'lower-alpha', preview: 'a.' },
+  { id: 'upper-alpha', label: 'Uppercase (A, B, C)', cssValue: 'upper-alpha', preview: 'A.' },
+  { id: 'lower-roman', label: 'Roman (i, ii, iii)', cssValue: 'lower-roman', preview: 'i.' },
+  { id: 'upper-roman', label: 'Roman (I, II, III)', cssValue: 'upper-roman', preview: 'I.' },
+  { id: 'decimal-leading-zero', label: 'Zero-padded (01, 02)', cssValue: 'decimal-leading-zero', preview: '01.' },
+];
+
+function toAlphaLabel(index1: number, upper: boolean): string {
+  let n = Math.max(1, index1);
+  let out = '';
+  while (n > 0) {
+    n--;
+    out = String.fromCharCode((upper ? 65 : 97) + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  }
+  return out;
+}
+
+function toRomanLabel(index1: number, upper: boolean): string {
+  const table: [number, string][] = [
+    [1000, 'M'],
+    [900, 'CM'],
+    [500, 'D'],
+    [400, 'CD'],
+    [100, 'C'],
+    [90, 'XC'],
+    [50, 'L'],
+    [40, 'XL'],
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I'],
+  ];
+  let n = Math.max(1, Math.min(3999, index1));
+  let res = '';
+  for (const [val, sym] of table) {
+    while (n >= val) {
+      res += sym;
+      n -= val;
+    }
+  }
+  return upper ? res : res.toLowerCase();
+}
+
+export function formatListMarker(
+  tag: 'ul' | 'ol',
+  rawListStyleType: string | null | undefined,
+  index1: number,
+): string {
+  const clean = (rawListStyleType || '').trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase();
+  if (tag === 'ul') {
+    if (clean === 'circle') return '○ ';
+    if (clean === 'square') return '▪ ';
+    if (clean === '–' || clean === '-') return '– ';
+    if (clean === '▸' || clean === '>') return '▸ ';
+    if (clean === '✓') return '✓ ';
+    if (clean === '◆') return '◆ ';
+    return '• ';
+  }
+  switch (clean) {
+    case 'lower-alpha':
+    case 'lower-latin':
+      return `${toAlphaLabel(index1, false)}. `;
+    case 'upper-alpha':
+    case 'upper-latin':
+      return `${toAlphaLabel(index1, true)}. `;
+    case 'lower-roman':
+      return `${toRomanLabel(index1, false)}. `;
+    case 'upper-roman':
+      return `${toRomanLabel(index1, true)}. `;
+    case 'decimal-leading-zero':
+      return `${String(index1).padStart(2, '0')}. `;
+    default:
+      return `${index1}. `;
+  }
+}
+
+/**
+ * Adds MS Word-style bullet and numbering styles (`a, b, c`, `A, B, C`, `i, ii, iii`,
+ * `I, II, III`, `01, 02`, circle, square, dash, arrow, check, diamond) stored via standard
+ * inline `style="list-style-type: ..."` so it passes strict DOMPurify rules.
+ */
+export const ListStyles = Extension.create({
+  name: 'listStyles',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['bulletList', 'orderedList'],
+        attributes: {
+          listStyleType: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.style?.listStyleType || '';
+              return raw.trim() || null;
+            },
+            renderHTML: (attributes) => {
+              const val = attributes.listStyleType as string | null;
+              if (!val) return {};
+              return { style: `list-style-type: ${val}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      setBulletListStyle:
+        (listStyleType: string) =>
+        ({ editor, chain }) => {
+          if (editor.isActive('bulletList')) {
+            return chain().updateAttributes('bulletList', { listStyleType }).run();
+          }
+          return chain().toggleBulletList().updateAttributes('bulletList', { listStyleType }).run();
+        },
+
+      setOrderedListStyle:
+        (listStyleType: string) =>
+        ({ editor, chain }) => {
+          if (editor.isActive('orderedList')) {
+            return chain().updateAttributes('orderedList', { listStyleType }).run();
+          }
+          return chain().toggleOrderedList().updateAttributes('orderedList', { listStyleType }).run();
+        },
+    };
+  },
+});
+
+const INDENT_STEP_PX = 32;
+const MAX_INDENT_PX = 192; // 6 levels
+
+/**
+ * Word/WPS-style paragraph & heading indentation stored via standard inline `margin-left`
+ * so it passes strict HTML sanitization (no data-* attrs) and exports cleanly to DOCX/PDF.
+ */
+export const ParagraphIndent = Extension.create({
+  name: 'paragraphIndent',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph', 'heading', 'blockquote'],
+        attributes: {
+          indentPx: {
+            default: 0,
+            parseHTML: (element) => {
+              const raw = element.style?.marginLeft || '';
+              const match = raw.match(/^([\d.]+)px$/i);
+              if (!match) return 0;
+              return Math.max(0, Math.min(MAX_INDENT_PX, Math.round(parseFloat(match[1]))));
+            },
+            renderHTML: (attributes) => {
+              const px = Number(attributes.indentPx) || 0;
+              if (px <= 0) return {};
+              return { style: `margin-left: ${px}px` };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      increaseIndent:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { from, to } = state.selection;
+          let changed = false;
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (['paragraph', 'heading', 'blockquote'].includes(node.type.name)) {
+              const current = Number(node.attrs.indentPx) || 0;
+              const next = Math.min(MAX_INDENT_PX, current + INDENT_STEP_PX);
+              if (next !== current) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentPx: next });
+                changed = true;
+              }
+              return false;
+            }
+            return true;
+          });
+          if (changed && dispatch) dispatch(tr);
+          return changed;
+        },
+
+      decreaseIndent:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { from, to } = state.selection;
+          let changed = false;
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (['paragraph', 'heading', 'blockquote'].includes(node.type.name)) {
+              const current = Number(node.attrs.indentPx) || 0;
+              const next = Math.max(0, current - INDENT_STEP_PX);
+              if (next !== current) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentPx: next });
+                changed = true;
+              }
+              return false;
+            }
+            return true;
+          });
+          if (changed && dispatch) dispatch(tr);
+          return changed;
+        },
+    };
+  },
+});
+
+/**
+ * Explicit Word/WPS-style Page Break stored as `<hr style="break-after: page">`
+ * so it stays valid under strict DOMPurify rules and exports cleanly to DOCX & PDF.
+ */
+export const PageBreak = Node.create({
+  name: 'pageBreak',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: false,
+
+  parseHTML() {
+    return [
+      {
+        tag: 'hr',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          const style = (el.getAttribute('style') || '').toLowerCase();
+          if (style.includes('break-after') || style.includes('page-break-after')) {
+            return {};
+          }
+          return false;
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['hr', mergeAttributes(HTMLAttributes, { style: 'break-after: page' })];
+  },
+
+  addCommands() {
+    return {
+      insertPageBreak:
+        () =>
+        ({ chain }) =>
+          chain()
+            .insertContent([{ type: this.name }, { type: 'paragraph' }])
+            .run(),
+    };
+  },
+});
+
+export interface PageGapDecoration {
+  pos: number;
+  nodeSize: number;
+  marginTopPx: number;
+}
+
+export const paginationPluginKey = new PluginKey<DecorationSet>('a4PaginationDecorations');
+
+/**
+ * Non-destructive visual A4 pagination rendered via ProseMirror Node Decorations.
+ * Because decorations live purely in the view layer, `editor.getHTML()`, Undo/Redo,
+ * and cursor/IME selection are never polluted by page-break spacing.
+ */
+export const PaginationDecorations = Extension.create({
+  name: 'paginationDecorations',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: paginationPluginKey,
+        state: {
+          init() {
+            return DecorationSet.empty;
+          },
+          apply(tr, oldSet) {
+            const meta = tr.getMeta(paginationPluginKey) as PageGapDecoration[] | undefined;
+            if (meta) {
+              const decos = meta
+                .filter((g) => g.marginTopPx > 0 && g.pos >= 0 && g.pos + g.nodeSize <= tr.doc.content.size)
+                .map((g) =>
+                  Decoration.node(g.pos, g.pos + g.nodeSize, {
+                    style: `margin-top: ${Math.round(g.marginTopPx)}px !important;`,
+                  }),
+                );
+              return DecorationSet.create(tr.doc, decos);
+            }
+            if (tr.docChanged) {
+              return oldSet.map(tr.mapping, tr.doc);
+            }
+            return oldSet;
+          },
+        },
+        props: {
+          decorations(state) {
+            return this.getState(state);
+          },
+        },
+      }),
+    ];
+  },
+});
+
+const LEGACY_FONT_SIZE_MAP: Record<string, string> = {
+  '1': '10px',
+  '2': '13px',
+  '3': '16px',
+  '4': '18px',
+  '5': '24px',
+  '6': '32px',
+  '7': '44px',
+};
+
+/**
+ * Upgrades legacy `<font face/size/color>` tags created by older `execCommand`
+ * saves into standard `<span style="...">` marks so TipTap preserves every run cleanly.
+ */
+export function normalizeLegacyHtmlForEditor(html: string): string {
+  if (!html || !html.toLowerCase().includes('<font')) {
+    return html || '<p></p>';
+  }
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  doc.querySelectorAll('font').forEach((fontEl) => {
+    const span = doc.createElement('span');
+    const face = fontEl.getAttribute('face');
+    const size = fontEl.getAttribute('size');
+    const color = fontEl.getAttribute('color');
+    if (face) span.style.fontFamily = face;
+    if (size) {
+      span.style.fontSize = LEGACY_FONT_SIZE_MAP[size] || (size.endsWith('px') ? size : `${size}px`);
+    }
+    if (color) span.style.color = color;
+    while (fontEl.firstChild) {
+      span.appendChild(fontEl.firstChild);
+    }
+    fontEl.replaceWith(span);
+  });
+  return doc.body.innerHTML || '<p></p>';
+}
+
+export function isPageBreakElement(el: HTMLElement): boolean {
+  if (el.tagName.toLowerCase() !== 'hr') return false;
+  const style = (el.getAttribute('style') || '').toLowerCase();
+  return style.includes('break-after') || style.includes('page-break-after');
+}
+
+export function isSafeImageSrc(src: string | null | undefined): boolean {
+  if (!src) return false;
+  const trimmed = src.trim();
+  if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}

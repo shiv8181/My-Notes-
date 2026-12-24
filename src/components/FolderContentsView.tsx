@@ -3,16 +3,15 @@ import {
   FilePlus2,
   FileText,
   Folder as FolderIcon,
-  FolderInput,
   FolderPlus,
-  Pencil,
   Pin,
   StickyNote,
-  Trash2,
   Upload,
 } from 'lucide-react';
 import type { DocFileType, Folder, NoteDocument } from '../types';
 import { formatRelativeDate, toMillis } from '../lib/sanitize';
+import { useLongPress } from '../lib/useLongPress';
+import type { ContextTarget } from './ItemActionSheet';
 
 interface FolderContentsViewProps {
   folder: Folder | null;
@@ -23,16 +22,99 @@ interface FolderContentsViewProps {
   allDocuments: NoteDocument[];
   onSelectFolder: (folderId: string) => void;
   onOpenDocument: (doc: NoteDocument) => void;
+  onOpenItemOptions: (target: ContextTarget) => void;
   onCreateSubfolder: (parentId: string) => void;
   onCreateDocument: (folderId: string, fileType?: DocFileType) => void;
   onImportDocx: (folderId: string) => void;
-  onRenameFolder: (folder: Folder) => void;
-  onMoveFolder: (folder: Folder) => void;
-  onDeleteFolder: (folder: Folder) => void;
-  onTogglePinFolder: (folder: Folder) => void;
-  onMoveDocument: (doc: NoteDocument) => void;
-  onDeleteDocument: (doc: NoteDocument) => void;
-  onTogglePinDocument: (doc: NoteDocument) => void;
+}
+
+function SubfolderCard({
+  folder,
+  childSubCount,
+  childDocCount,
+  onSelect,
+  onLongPress,
+}: {
+  folder: Folder;
+  childSubCount: number;
+  childDocCount: number;
+  onSelect: () => void;
+  onLongPress: () => void;
+}) {
+  const pressHandlers = useLongPress({ onLongPress });
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      {...pressHandlers}
+      className="flex items-center gap-3 p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 active:bg-slate-50 transition-colors text-left select-none"
+    >
+      <FolderIcon className="w-5 h-5 text-[#D49A2A] shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <p className="text-sm font-semibold text-[#131C2B] truncate">
+            {folder.name}
+          </p>
+          {folder.isPinned && (
+            <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
+          )}
+        </div>
+        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+          {childSubCount} folders · {childDocCount} docs
+        </p>
+      </div>
+    </button>
+  );
+}
+
+function DocumentRow({
+  docItem,
+  onOpen,
+  onLongPress,
+}: {
+  docItem: NoteDocument;
+  onOpen: () => void;
+  onLongPress: () => void;
+}) {
+  const pressHandlers = useLongPress({ onLongPress });
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      {...pressHandlers}
+      className="w-full flex items-start gap-3 px-4 sm:px-5 py-3.5 hover:bg-slate-50 active:bg-slate-100 transition-colors text-left select-none"
+    >
+      {docItem.fileType === 'docx' ? (
+        <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
+      ) : (
+        <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <p className="text-sm font-semibold text-[#131C2B] truncate">
+            {docItem.title}
+          </p>
+          {docItem.isPinned && (
+            <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
+          )}
+        </div>
+        {docItem.excerpt && (
+          <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+            {docItem.excerpt}
+          </p>
+        )}
+        <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+          {docItem.fileType === 'docx' ? 'Word (.docx)' : 'Note'}
+          <span className="mx-1.5" aria-hidden="true">·</span>
+          {docItem.wordCount} words
+          <span className="mx-1.5" aria-hidden="true">·</span>
+          {formatRelativeDate(docItem.updatedAt)}
+        </p>
+      </div>
+    </button>
+  );
 }
 
 export function FolderContentsView({
@@ -44,16 +126,10 @@ export function FolderContentsView({
   allDocuments,
   onSelectFolder,
   onOpenDocument,
+  onOpenItemOptions,
   onCreateSubfolder,
   onCreateDocument,
   onImportDocx,
-  onRenameFolder,
-  onMoveFolder,
-  onDeleteFolder,
-  onTogglePinFolder,
-  onMoveDocument,
-  onDeleteDocument,
-  onTogglePinDocument,
 }: FolderContentsViewProps) {
   const currentId = folder?.id || '';
   const sortedDocs = [...documents].sort((a, b) => {
@@ -105,71 +181,33 @@ export function FolderContentsView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-center sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onCreateSubfolder(currentId)}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-3 rounded-lg border border-slate-200 bg-white text-[11px] sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap min-w-0"
           >
-            <FolderPlus className="w-4 h-4 text-[#C28A20]" />
-            <span>Subfolder</span>
+            <FolderPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#C28A20] shrink-0" />
+            <span className="truncate">Subfolder</span>
           </button>
           <button
             type="button"
             onClick={() => onCreateDocument(currentId, 'docx')}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#1D5FA7]/25 bg-[#EBF2FA] text-xs sm:text-sm font-medium text-[#1D5FA7] hover:bg-[#DCE8F6] transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-3 rounded-lg border border-slate-200 bg-white text-[11px] sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap min-w-0"
           >
-            <FilePlus2 className="w-4 h-4" />
-            <span>New .docx</span>
+            <FilePlus2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#1D5FA7] shrink-0" />
+            <span className="truncate">New .docx</span>
           </button>
           <button
             type="button"
             onClick={() => onImportDocx(currentId)}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[#1A2538] text-white text-xs sm:text-sm font-medium hover:bg-[#23324A] transition-colors whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-3 rounded-lg border border-slate-200 bg-white text-[11px] sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap min-w-0"
           >
-            <Upload className="w-4 h-4" />
-            <span>Import .docx</span>
+            <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#1D5FA7] shrink-0" />
+            <span className="truncate">Import .docx</span>
           </button>
         </div>
       </div>
-
-      {/* Folder-specific management actions */}
-      {folder && (
-        <div className="flex items-center gap-4 text-xs text-slate-500 border-b border-slate-200 pb-3">
-          <button
-            type="button"
-            onClick={() => onRenameFolder(folder)}
-            className="inline-flex items-center gap-1 hover:text-[#131C2B] transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span>Rename</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onMoveFolder(folder)}
-            className="inline-flex items-center gap-1 hover:text-[#131C2B] transition-colors"
-          >
-            <FolderInput className="w-3.5 h-3.5" />
-            <span>Move</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onTogglePinFolder(folder)}
-            className="inline-flex items-center gap-1 hover:text-[#131C2B] transition-colors"
-          >
-            <Pin className="w-3.5 h-3.5" />
-            <span>{folder.isPinned ? 'Unpin' : 'Pin'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onDeleteFolder(folder)}
-            className="inline-flex items-center gap-1 hover:text-red-600 transition-colors ml-auto"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Delete Folder</span>
-          </button>
-        </div>
-      )}
 
       {/* Subfolders grid */}
       {subfolders.length > 0 && (
@@ -180,25 +218,14 @@ export function FolderContentsView({
               const childSubCount = allFolders.filter((f) => f.parentId === sub.id).length;
               const childDocCount = allDocuments.filter((d) => d.folderId === sub.id).length;
               return (
-                <button
+                <SubfolderCard
                   key={sub.id}
-                  type="button"
-                  onClick={() => onSelectFolder(sub.id)}
-                  className="group flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition-colors text-left"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <FolderIcon className="w-5 h-5 text-[#D49A2A] shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#131C2B] truncate">
-                        {sub.name}
-                      </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                        {childSubCount} folders · {childDocCount} docs
-                      </p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-slate-600 shrink-0 transition-colors" />
-                </button>
+                  folder={sub}
+                  childSubCount={childSubCount}
+                  childDocCount={childDocCount}
+                  onSelect={() => onSelectFolder(sub.id)}
+                  onLongPress={() => onOpenItemOptions({ itemType: 'folder', item: sub })}
+                />
               );
             })}
           </div>
@@ -211,76 +238,12 @@ export function FolderContentsView({
           <h2 className="text-xs font-semibold text-slate-500 mb-3">Documents</h2>
           <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
             {sortedDocs.map((docItem) => (
-              <div
+              <DocumentRow
                 key={docItem.id}
-                className="group flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 hover:bg-slate-50 transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenDocument(docItem)}
-                  className="flex items-start gap-3 min-w-0 flex-1 text-left"
-                >
-                  {docItem.fileType === 'docx' ? (
-                    <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
-                  ) : (
-                    <StickyNote className="w-4.5 h-4.5 text-slate-400 mt-0.5 shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-semibold text-[#131C2B] truncate">
-                        {docItem.title}
-                      </p>
-                      {docItem.isPinned && (
-                        <Pin className="w-3 h-3 text-[#C28A20] shrink-0" />
-                      )}
-                    </div>
-                    {docItem.excerpt && (
-                      <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                        {docItem.excerpt}
-                      </p>
-                    )}
-                    <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-                      {docItem.fileType === 'docx' ? 'Word (.docx)' : 'Note'}
-                      <span className="mx-1.5" aria-hidden="true">·</span>
-                      {docItem.wordCount} words
-                      <span className="mx-1.5" aria-hidden="true">·</span>
-                      {formatRelativeDate(docItem.updatedAt)}
-                    </p>
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onTogglePinDocument(docItem)}
-                    title={docItem.isPinned ? 'Unpin' : 'Pin'}
-                    aria-label={docItem.isPinned ? 'Unpin' : 'Pin'}
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center hover:bg-slate-200/70 transition-colors ${
-                      docItem.isPinned ? 'text-[#C28A20]' : 'text-slate-400 hover:text-slate-700'
-                    }`}
-                  >
-                    <Pin className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onMoveDocument(docItem)}
-                    title="Move"
-                    aria-label="Move"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors"
-                  >
-                    <FolderInput className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteDocument(docItem)}
-                    title="Delete"
-                    aria-label="Delete"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
+                docItem={docItem}
+                onOpen={() => onOpenDocument(docItem)}
+                onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+              />
             ))}
           </div>
         </section>
@@ -307,14 +270,14 @@ export function FolderContentsView({
             <button
               type="button"
               onClick={() => onCreateDocument(currentId, 'docx')}
-              className="h-9 px-3.5 rounded-lg bg-[#1A2538] text-white text-sm font-medium hover:bg-[#23324A]"
+              className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Create .docx
             </button>
             <button
               type="button"
               onClick={() => onImportDocx(currentId)}
-              className="h-9 px-3.5 rounded-lg border border-[#1D5FA7]/30 bg-[#EBF2FA] text-[#1D5FA7] text-sm font-medium hover:bg-[#DCE8F6]"
+              className="h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Import .docx
             </button>

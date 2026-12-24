@@ -1,16 +1,62 @@
 import { Clock, FileText } from 'lucide-react';
 import type { NoteDocument } from '../types';
 import { formatRelativeDate, toMillis } from '../lib/sanitize';
+import { useLongPress } from '../lib/useLongPress';
+import type { ContextTarget } from './ItemActionSheet';
 
 interface RecentViewProps {
   documents: NoteDocument[];
   onOpenDocument: (doc: NoteDocument) => void;
+  onOpenItemOptions: (target: ContextTarget) => void;
   getFolderPath: (folderId: string) => string;
+}
+
+function RecentItemRow({
+  docItem,
+  folderPath,
+  onOpen,
+  onLongPress,
+}: {
+  docItem: NoteDocument;
+  folderPath: string;
+  onOpen: () => void;
+  onLongPress: () => void;
+}) {
+  const pressHandlers = useLongPress({ onLongPress });
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      {...pressHandlers}
+      className="w-full flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50 transition-colors text-left select-none"
+    >
+      <div className="flex items-start gap-3 min-w-0">
+        <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-[#131C2B] truncate">
+            {docItem.title}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5 truncate">
+            {folderPath}
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span className="tabular-nums">{docItem.wordCount} words</span>
+          </p>
+        </div>
+      </div>
+      <div className="text-right shrink-0">
+        <p className="text-xs text-slate-500 tabular-nums">
+          {formatRelativeDate(docItem.updatedAt)}
+        </p>
+        <p className="text-[11px] font-mono text-[#1D5FA7] mt-0.5">.docx</p>
+      </div>
+    </button>
+  );
 }
 
 export function RecentView({
   documents,
   onOpenDocument,
+  onOpenItemOptions,
   getFolderPath,
 }: RecentViewProps) {
   const sorted = [...documents].sort(
@@ -37,32 +83,13 @@ export function RecentView({
       ) : (
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
           {sorted.map((docItem) => (
-            <button
+            <RecentItemRow
               key={docItem.id}
-              type="button"
-              onClick={() => onOpenDocument(docItem)}
-              className="w-full flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50 transition-colors text-left"
-            >
-              <div className="flex items-start gap-3 min-w-0">
-                <FileText className="w-4.5 h-4.5 text-[#1D5FA7] mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#131C2B] truncate">
-                    {docItem.title}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">
-                    {getFolderPath(docItem.folderId)}
-                    <span className="mx-1.5" aria-hidden="true">·</span>
-                    <span className="tabular-nums">{docItem.wordCount} words</span>
-                  </p>
-                </div>
-              </div>
-              <div className="text-right shrink-0">
-                <p className="text-xs text-slate-500 tabular-nums">
-                  {formatRelativeDate(docItem.updatedAt)}
-                </p>
-                <p className="text-[11px] font-mono text-[#1D5FA7] mt-0.5">.docx</p>
-              </div>
-            </button>
+              docItem={docItem}
+              folderPath={getFolderPath(docItem.folderId)}
+              onOpen={() => onOpenDocument(docItem)}
+              onLongPress={() => onOpenItemOptions({ itemType: 'document', item: docItem })}
+            />
           ))}
         </div>
       )}

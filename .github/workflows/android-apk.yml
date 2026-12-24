@@ -75,6 +75,91 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Add Android Material You Dynamic Color plugin
+        run: |
+          PKG_DIR="android/app/src/main/java/com/mynotes/litgrammar"
+          mkdir -p "$PKG_DIR"
+          cat > "$PKG_DIR/DynamicThemePlugin.java" << 'EOF'
+          package com.mynotes.litgrammar;
+
+          import android.content.Context;
+          import android.os.Build;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "DynamicTheme")
+          public class DynamicThemePlugin extends Plugin {
+              private static String toHex(int color) {
+                  return String.format("#%06X", (0xFFFFFF & color));
+              }
+
+              private void putColor(JSObject target, Context ctx, String key, int resId) {
+                  try {
+                      target.put(key, toHex(ContextCompat.getColor(ctx, resId)));
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              @PluginMethod
+              public void getPalette(PluginCall call) {
+                  JSObject result = new JSObject();
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                      result.put("supported", false);
+                      call.resolve(result);
+                      return;
+                  }
+                  Context ctx = getContext();
+                  if (ctx == null) {
+                      result.put("supported", false);
+                      call.resolve(result);
+                      return;
+                  }
+                  JSObject colors = new JSObject();
+                  putColor(colors, ctx, "accent1_100", android.R.color.system_accent1_100);
+                  putColor(colors, ctx, "accent1_200", android.R.color.system_accent1_200);
+                  putColor(colors, ctx, "accent1_300", android.R.color.system_accent1_300);
+                  putColor(colors, ctx, "accent1_500", android.R.color.system_accent1_500);
+                  putColor(colors, ctx, "accent1_600", android.R.color.system_accent1_600);
+                  putColor(colors, ctx, "accent1_700", android.R.color.system_accent1_700);
+                  putColor(colors, ctx, "accent1_800", android.R.color.system_accent1_800);
+                  putColor(colors, ctx, "accent1_900", android.R.color.system_accent1_900);
+                  putColor(colors, ctx, "accent2_100", android.R.color.system_accent2_100);
+                  putColor(colors, ctx, "accent2_200", android.R.color.system_accent2_200);
+                  putColor(colors, ctx, "accent2_700", android.R.color.system_accent2_700);
+                  putColor(colors, ctx, "accent2_800", android.R.color.system_accent2_800);
+                  putColor(colors, ctx, "neutral1_10", android.R.color.system_neutral1_10);
+                  putColor(colors, ctx, "neutral1_50", android.R.color.system_neutral1_50);
+                  putColor(colors, ctx, "neutral1_800", android.R.color.system_neutral1_800);
+                  putColor(colors, ctx, "neutral1_900", android.R.color.system_neutral1_900);
+                  putColor(colors, ctx, "neutral2_700", android.R.color.system_neutral2_700);
+                  putColor(colors, ctx, "neutral2_800", android.R.color.system_neutral2_800);
+
+                  result.put("supported", colors.length() > 0);
+                  result.put("colors", colors);
+                  call.resolve(result);
+              }
+          }
+          EOF
+
+          cat > "$PKG_DIR/MainActivity.java" << 'EOF'
+          package com.mynotes.litgrammar;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(DynamicThemePlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          EOF
+
       - name: Apply My Notes launcher icons & navy background
         run: |
           if [ -f public/pwa-512x512.png ]; then

@@ -2,15 +2,14 @@ import { useEffect, useRef } from 'react';
 import {
   BookOpen,
   Clock,
-  FilePlus2,
   Folder as FolderIcon,
   FolderOpen,
   FolderPlus,
   Home,
-  Search,
+  Moon,
   Settings,
+  Sun,
   Tag,
-  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -25,15 +24,13 @@ import { FolderTree } from './FolderTree';
 export interface SidebarPanelProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  searchQuery: string;
-  onSearchChange: (q: string) => void;
   storageLabel: string;
   onOpenSettings: () => void;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   onNewFolder: (parentId: string) => void;
   onNewDocument: (folderId: string, fileType?: DocFileType) => void;
   onImportDocx: (targetFolderId: string) => void;
-  onLoadStarter: () => void;
-  seeding: boolean;
   dataLoading: boolean;
   folders: Folder[];
   documents: NoteDocument[];
@@ -44,9 +41,12 @@ export interface SidebarPanelProps {
   onSelectFolder: (folderId: string) => void;
   onOpenDocument: (docItem: NoteDocument) => void;
   onRenameFolder: (folder: Folder) => void;
+  onCopyFolder: (folder: Folder) => void;
   onMoveFolder: (folder: Folder) => void;
   onTogglePinFolder: (folder: Folder) => void;
   onDeleteFolder: (folder: Folder) => void;
+  onRenameDocument: (docItem: NoteDocument) => void;
+  onCopyDocument: (docItem: NoteDocument) => void;
   onMoveDocument: (docItem: NoteDocument) => void;
   onDeleteDocument: (docItem: NoteDocument) => void;
   onTogglePinDocument: (docItem: NoteDocument) => void;
@@ -67,15 +67,13 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Home }[] = [
 export function SidebarPanel({
   activeTab,
   onSelectTab,
-  searchQuery,
-  onSearchChange,
   storageLabel,
   onOpenSettings,
+  darkMode,
+  onToggleDarkMode,
   onNewFolder,
   onNewDocument,
   onImportDocx,
-  onLoadStarter,
-  seeding,
   dataLoading,
   folders,
   documents,
@@ -86,9 +84,12 @@ export function SidebarPanel({
   onSelectFolder,
   onOpenDocument,
   onRenameFolder,
+  onCopyFolder,
   onMoveFolder,
   onTogglePinFolder,
   onDeleteFolder,
+  onRenameDocument,
+  onCopyDocument,
   onMoveDocument,
   onDeleteDocument,
   onTogglePinDocument,
@@ -105,15 +106,15 @@ export function SidebarPanel({
 
   return (
     <div className="flex flex-col h-full bg-white text-[#172133]">
-      {/* Compact Drawer / Sidebar Brand Header */}
-      <div className="bg-gradient-to-b from-[#1A2538] to-[#23324A] text-white pt-safe shrink-0">
+      {/* Compact Drawer / Sidebar Brand Header — merged with menu background */}
+      <div className="bg-white border-b border-slate-100 pt-safe shrink-0">
         <div className="px-4 h-13 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => afterNav(() => onSelectTab('folders'))}
-            className="flex items-center gap-2 text-white hover:opacity-90 transition-opacity min-w-0"
+            className="flex items-center gap-2 text-[#131C2B] hover:opacity-80 transition-opacity min-w-0"
           >
-            <BookOpen className="w-4.5 h-4.5 text-[#E8B85A] shrink-0" />
+            <BookOpen className="w-4.5 h-4.5 text-[#C28A20] shrink-0" />
             <span className="text-[15px] font-semibold tracking-tight truncate">
               My Notes
             </span>
@@ -122,10 +123,24 @@ export function SidebarPanel({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={onToggleDarkMode}
+              title={darkMode ? 'Switch to light mode' : 'Enable dark mode'}
+              aria-label={darkMode ? 'Switch to light mode' : 'Enable dark mode'}
+              aria-pressed={darkMode}
+              className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors"
+            >
+              {darkMode ? (
+                <Sun className="w-4 h-4 text-[#C28A20]" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => afterNav(onOpenSettings)}
               title="Settings"
               aria-label="Settings"
-              className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 flex items-center justify-center transition-colors"
+              className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -135,66 +150,13 @@ export function SidebarPanel({
                 onClick={onCloseDrawer}
                 title="Close menu"
                 aria-label="Close menu"
-                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 flex items-center justify-center transition-colors"
+                className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
         </div>
-
-        {/* Search inside drawer/sidebar */}
-        <div className="px-3 pb-3">
-          <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search notes & folders…"
-              aria-label="Search notes and folders"
-              className="w-full h-8.5 pl-8 pr-7 rounded-lg bg-[#131C2B]/75 border border-white/15 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-[#E8B85A]/70"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear search"
-                className="absolute right-1.5 p-1 text-slate-400 hover:text-white"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Create Actions */}
-      <div className="px-3 py-2.5 border-b border-slate-100 grid grid-cols-3 gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => afterNav(() => onNewDocument(selectedFolderId, 'docx'))}
-          className="h-8.5 px-2 rounded-lg bg-[#D49A2A] hover:bg-[#C28A20] text-[#131C2B] text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
-        >
-          <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-          <span>.docx</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => afterNav(() => onNewFolder(selectedFolderId))}
-          className="h-8.5 px-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
-        >
-          <FolderPlus className="w-3.5 h-3.5 text-[#C28A20] shrink-0" />
-          <span>Folder</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => afterNav(() => onImportDocx(selectedFolderId))}
-          className="h-8.5 px-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors whitespace-nowrap"
-        >
-          <Upload className="w-3.5 h-3.5 text-[#1D5FA7] shrink-0" />
-          <span>Import</span>
-        </button>
       </div>
 
       {/* Primary Navigation */}
@@ -250,18 +212,10 @@ export function SidebarPanel({
             ))}
           </div>
         ) : folders.length === 0 && documents.length === 0 ? (
-          <div className="px-3 py-5 text-center">
+          <div className="px-3 py-6 text-center">
             <p className="text-xs text-slate-500 leading-relaxed">
-              No folders yet. Load starter folders or create your own above.
+              No folders or files yet. Create your first folder or .docx note from Home.
             </p>
-            <button
-              type="button"
-              onClick={() => afterNav(onLoadStarter)}
-              disabled={seeding}
-              className="mt-3 w-full h-8 rounded-lg bg-[#1A2538] text-white text-xs font-medium hover:bg-[#23324A] disabled:opacity-60"
-            >
-              {seeding ? 'Loading…' : 'Load Starter Folders'}
-            </button>
           </div>
         ) : (
           <FolderTree
@@ -279,9 +233,12 @@ export function SidebarPanel({
             }
             onImportDocx={(folderId) => afterNav(() => onImportDocx(folderId))}
             onRenameFolder={(folder) => afterNav(() => onRenameFolder(folder))}
+            onCopyFolder={(folder) => afterNav(() => onCopyFolder(folder))}
             onMoveFolder={(folder) => afterNav(() => onMoveFolder(folder))}
             onTogglePinFolder={onTogglePinFolder}
             onDeleteFolder={(folder) => afterNav(() => onDeleteFolder(folder))}
+            onRenameDocument={(docItem) => afterNav(() => onRenameDocument(docItem))}
+            onCopyDocument={(docItem) => afterNav(() => onCopyDocument(docItem))}
             onMoveDocument={(docItem) => afterNav(() => onMoveDocument(docItem))}
             onDeleteDocument={(docItem) => afterNav(() => onDeleteDocument(docItem))}
             onTogglePinDocument={onTogglePinDocument}

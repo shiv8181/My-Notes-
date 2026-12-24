@@ -39,6 +39,7 @@ const ALLOWED_TAGS = [
   'td',
   'code',
   'pre',
+  'img',
 ];
 
 const ALLOWED_ATTR = [
@@ -52,13 +53,22 @@ const ALLOWED_ATTR = [
   'size',
   'colspan',
   'rowspan',
+  'src',
+  'alt',
+  'width',
+  'height',
+  'title',
 ];
+
+const SAFE_URI_REGEXP =
+  /^(?:(?:https?|mailto|tel):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i;
 
 export function sanitizeHtml(dirtyHtml: string): string {
   const clean = DOMPurify.sanitize(dirtyHtml || '', {
     ALLOWED_TAGS,
     ALLOWED_ATTR,
     ALLOW_DATA_ATTR: false,
+    ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
   });
   return clean.slice(0, LIMITS.CONTENT_HTML_MAX);
 }
@@ -67,7 +77,10 @@ export function extractPlainText(html: string): string {
   const sanitized = sanitizeHtml(html);
   const parser = new DOMParser();
   const doc = parser.parseFromString(sanitized, 'text/html');
-  return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+  return (doc.body.textContent || '')
+    .replace(/\u200B/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function computeExcerpt(html: string): string {

@@ -1,28 +1,41 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-  ChevronRight,
   FileText,
   Folder as FolderIcon,
   Loader2,
+  PanelLeft,
   Search,
+  Settings,
+  X,
 } from 'lucide-react';
 import { buildDocxBlob, importDocxFile } from './lib/docxService';
+import {
+  applyDynamicTheme,
+  loadThemePreferences,
+  saveThemePreferences,
+  type AppliedThemeStatus,
+  type ThemePreferences,
+} from './lib/dynamicTheme';
 import {
   collectLocalDescendantFolderIds,
   copyLocalLibraryToAccount,
   countLocalDeviceItems,
   exportLibraryBackupJson,
+  getUniqueCopyName,
+  hasNameConflict,
   LOCAL_OWNER_ID,
   loadPageMargins,
+  localCopyDocument,
+  localCopyFolderCascade,
   localCreateDocument,
   localCreateFolder,
   localDeleteDocument,
   localDeleteFolderCascade,
   localMoveDocument,
   localMoveFolder,
+  localRenameDocument,
   localRenameFolder,
   localSaveDocument,
-  localSeedStarter,
   localTogglePinDocument,
   localTogglePinFolder,
   restoreLibraryFromBackupJson,
@@ -52,6 +65,7 @@ import {
   saveStorageLocationConfig,
   syncAllDocumentsToLocation,
 } from './lib/fileSync';
+import { LIMITS } from './types';
 import type {
   DocFileType,
   DocumentRevision,
@@ -82,13 +96,30 @@ import {
   CreateDocumentModal,
   FolderNameModal,
   MoveItemModal,
+  PasteNameModal,
+  RenameDocumentModal,
 } from './components/Dialogs';
+import {
+  ItemActionSheet,
+  type ContextTarget,
+} from './components/ItemActionSheet';
 
 type ModalState =
   | null
   | { type: 'createFolder'; parentId: string }
   | { type: 'renameFolder'; folder: Folder }
+  | { type: 'renameDoc'; doc: NoteDocument }
+  | {
+      type: 'pasteName';
+      itemType: 'folder' | 'document';
+      item: Folder | NoteDocument;
+      destFolderId: string;
+      suggestedName: string;
+      existingNames: string[];
+    }
   | { type: 'createDoc'; folderId: string; fileType: DocFileType }
+  | { type: 'copyFolder'; folder: Folder }
+  | { type: 'copyDoc'; doc: NoteDocument }
   | { type: 'moveFolder'; folder: Folder }
   | { type: 'moveDoc'; doc: NoteDocument }
   | { type: 'deleteFolder'; folder: Folder }
@@ -101,6 +132,19 @@ function WorkspaceApp() {
   const [pageMargins, setPageMargins] = useState<PageMargins>(() => loadPageMargins());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('my-notes-theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const [themePrefs, setThemePrefs] = useState<ThemePreferences>(() => loadThemePreferences());
+  const [themeStatus, setThemeStatus] = useState<AppliedThemeStatus>({
+    source: 'preset',
+    swatch: '#7A4F30',
+    wallpaperSupported: false,
+  });
 
   const [folders, setFolders] = useState<Folder[]>([]);
   const [documents, setDocuments] = useState<NoteDocument[]>([]);
@@ -114,7 +158,7 @@ function WorkspaceApp() {
   const [focusMode, setFocusMode] = useState(false);
 
   const [modal, setModal] = useState<ModalState>(null);
-  const [seeding, setSeeding] = useState(false);
+  const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
   const [importing, setImporting] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -150,6 +194,35 @@ function WorkspaceApp() {
   useEffect(() => {
     pageMarginsRef.current = pageMargins;
   }, [pageMargins]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('my-notes-theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage quota errors
+    }
+    saveThemePreferences(themePrefs);
+
+    let cancelled = false;
+    const syncPalette = () => {
+      void applyDynamicTheme(darkMode, themePrefs).then((status) => {
+        if (!cancelled) setThemeStatus(status);
+      });
+    };
+    syncPalette();
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') syncPalette();
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', syncPalette);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', syncPalette);
+    };
+  }, [darkMode, themePrefs]);
 
   useEffect(() => {
     googleAccountRef.current = googleAccount;
@@ -510,7 +583,7 @@ function WorkspaceApp() {
         fontFamily: 'Source Serif 4',
         baseFontSize: 16,
       };
-      const newDocId = await localCreateDocument(docInput);
+      await localCreateDocument(docInput);
       void mirrorDocToFolder(
         targetFolder,
         docInput.title,
@@ -522,27 +595,11 @@ function WorkspaceApp() {
       if (targetFolder) {
         setExpandedIds((prev) => new Set(prev).add(targetFolder));
       }
-      setActiveDocId(newDocId);
       showNotice(`Imported ${parsed.originalFileName}`);
     } catch (err) {
       showNotice(err instanceof Error ? err.message : 'Could not import .docx file.');
     } finally {
       setImporting(false);
-    }
-  };
-
-  const handleLoadStarter = async () => {
-    setSeeding(true);
-    try {
-      const ids = await localSeedStarter();
-      setExpandedIds(
-        new Set([ids.subjectsId, ids.litId, ids.gramId, ids.literaryTermsId, ids.voiceId]),
-      );
-      setSelectedFolderId(ids.subjectsId);
-      setActiveTab('folders');
-      showNotice('Starter Literature & Grammar folders ready!');
-    } finally {
-      setSeeding(false);
     }
   };
 
@@ -626,24 +683,122 @@ function WorkspaceApp() {
     await localTogglePinDocument(docItem);
   }, []);
 
+  const executeCopyPaste = useCallback(
+    async (
+      itemType: 'folder' | 'document',
+      item: Folder | NoteDocument,
+      destFolderId: string,
+      customName?: string,
+    ) => {
+      if (itemType === 'document') {
+        const docItem = item as NoteDocument;
+        const result = await localCopyDocument(
+          docItem,
+          destFolderId,
+          documents,
+          customName,
+        );
+        void mirrorDocToFolder(
+          destFolderId,
+          result.title,
+          result.originalFileName,
+          docItem.contentHtml,
+          docItem.fontFamily,
+          docItem.baseFontSize,
+        );
+        showNotice(`Copied as “${result.title}”`);
+      } else {
+        const folderItem = item as Folder;
+        const result = await localCopyFolderCascade(
+          folderItem,
+          destFolderId,
+          folders,
+          documents,
+          customName,
+        );
+        if (destFolderId) {
+          setExpandedIds((prev) => new Set(prev).add(destFolderId));
+        }
+        showNotice(`Copied as “${result.name}”`);
+      }
+    },
+    [documents, folders, mirrorDocToFolder, showNotice],
+  );
+
+  const handleCopyToDestination = useCallback(
+    async (
+      itemType: 'folder' | 'document',
+      item: Folder | NoteDocument,
+      destFolderId: string,
+    ): Promise<boolean> => {
+      try {
+        if (itemType === 'document') {
+          const docItem = item as NoteDocument;
+          const existingNames: string[] = [];
+          for (const d of documents) {
+            if ((d.folderId || '') !== destFolderId) continue;
+            existingNames.push(d.title);
+            if (d.originalFileName) {
+              existingNames.push(d.originalFileName.replace(/\.docx$/i, '').trim());
+            }
+          }
+          if (hasNameConflict(docItem.title, existingNames)) {
+            const suggestedName = getUniqueCopyName(
+              docItem.title,
+              existingNames,
+              LIMITS.DOC_TITLE_MAX,
+            );
+            setModal({
+              type: 'pasteName',
+              itemType: 'document',
+              item: docItem,
+              destFolderId,
+              suggestedName,
+              existingNames,
+            });
+            return false;
+          }
+          await executeCopyPaste('document', docItem, destFolderId);
+        } else {
+          const folderItem = item as Folder;
+          const existingNames = folders
+            .filter((f) => (f.parentId || '') === destFolderId)
+            .map((f) => f.name);
+          if (hasNameConflict(folderItem.name, existingNames)) {
+            const suggestedName = getUniqueCopyName(
+              folderItem.name,
+              existingNames,
+              LIMITS.FOLDER_NAME_MAX,
+            );
+            setModal({
+              type: 'pasteName',
+              itemType: 'folder',
+              item: folderItem,
+              destFolderId,
+              suggestedName,
+              existingNames,
+            });
+            return false;
+          }
+          await executeCopyPaste('folder', folderItem, destFolderId);
+        }
+        return true;
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : 'Could not copy item.');
+        return true;
+      }
+    },
+    [folders, documents, executeCopyPaste, showNotice],
+  );
+
   const handleChangeMargins = useCallback((nextMargins: PageMargins) => {
     setPageMargins(nextMargins);
     savePageMargins(nextMargins);
   }, []);
 
-  const handleSetupComplete = async (
-    config: StorageLocationConfig,
-    createStarterFolders: boolean,
-  ) => {
+  const handleSetupComplete = async (config: StorageLocationConfig) => {
     saveStorageLocationConfig(config);
     setStorageConfig(config);
-    if (createStarterFolders) {
-      const ids = await localSeedStarter();
-      setExpandedIds(
-        new Set([ids.subjectsId, ids.litId, ids.gramId, ids.literaryTermsId, ids.voiceId]),
-      );
-      setSelectedFolderId(ids.subjectsId);
-    }
     showNotice(`All files will save in ${config.displayLabel}`);
   };
 
@@ -796,16 +951,14 @@ function WorkspaceApp() {
   const sharedSidebarProps = {
     activeTab,
     onSelectTab: handleSelectTab,
-    searchQuery,
-    onSearchChange: setSearchQuery,
     storageLabel: storageConfig.displayLabel,
     onOpenSettings: () => setSettingsOpen(true),
+    darkMode,
+    onToggleDarkMode: () => setDarkMode((v) => !v),
     onNewFolder: (parentId: string) => setModal({ type: 'createFolder', parentId }),
     onNewDocument: (folderId: string, fileType: DocFileType = 'docx') =>
       setModal({ type: 'createDoc', folderId, fileType }),
     onImportDocx: triggerImportDocx,
-    onLoadStarter: () => void handleLoadStarter(),
-    seeding,
     dataLoading,
     folders,
     documents,
@@ -816,9 +969,12 @@ function WorkspaceApp() {
     onSelectFolder: handleSelectFolder,
     onOpenDocument: handleOpenDocument,
     onRenameFolder: (folder: Folder) => setModal({ type: 'renameFolder', folder }),
+    onCopyFolder: (folder: Folder) => setModal({ type: 'copyFolder', folder }),
     onMoveFolder: (folder: Folder) => setModal({ type: 'moveFolder', folder }),
     onTogglePinFolder: (folder: Folder) => void handlePinFolder(folder),
     onDeleteFolder: (folder: Folder) => setModal({ type: 'deleteFolder', folder }),
+    onRenameDocument: (docItem: NoteDocument) => setModal({ type: 'renameDoc', doc: docItem }),
+    onCopyDocument: (docItem: NoteDocument) => setModal({ type: 'copyDoc', doc: docItem }),
     onMoveDocument: (docItem: NoteDocument) => setModal({ type: 'moveDoc', doc: docItem }),
     onDeleteDocument: (docItem: NoteDocument) => setModal({ type: 'deleteDoc', doc: docItem }),
     onTogglePinDocument: (docItem: NoteDocument) => void handlePinDoc(docItem),
@@ -850,24 +1006,9 @@ function WorkspaceApp() {
         {...sharedSidebarProps}
       />
 
-      {/* Subtle Left-Edge Pull Tab to discover and open the immersive drawer */}
-      {!drawerOpen && (
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          aria-label="Slide open navigation drawer"
-          title="Open menu & folders (or swipe from left edge)"
-          className={`fixed left-0 top-[44%] -translate-y-1/2 z-30 w-4.5 h-16 rounded-r-full bg-[#1A2538]/18 hover:bg-[#1A2538]/40 active:bg-[#1A2538]/55 backdrop-blur-sm border border-l-0 border-white/40 flex items-center justify-center text-[#1A2538]/75 hover:text-white transition-all shadow-sm no-print ${
-            focusMode ? '' : 'lg:hidden'
-          }`}
-        >
-          <ChevronRight className="w-3 h-3" strokeWidth={2.5} />
-        </button>
-      )}
-
       {/* Main Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Persistent Sidebar (holds brand, search, nav, quick create, and folder tree) */}
+        {/* Desktop Persistent Sidebar (holds brand, nav, and folder tree) */}
         {!focusMode && (
           <aside className="hidden lg:flex w-72 xl:w-80 flex-col bg-white border-r border-slate-200 shrink-0 no-print">
             <SidebarPanel {...sharedSidebarProps} />
@@ -884,6 +1025,55 @@ function WorkspaceApp() {
             <div className="bg-[#EBF2FA] border-b border-[#1D5FA7]/20 px-4 py-2 text-xs text-[#1D5FA7] flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>Opening and converting your .docx document…</span>
+            </div>
+          )}
+
+          {/* Main Search Bar with Slide Menu (left) and Settings (right) */}
+          {!activeDoc && (
+            <div className="max-w-4xl mx-auto px-4 sm:px-8 pt-4 pb-1 flex items-center gap-2 no-print">
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open menu"
+                title="Open menu"
+                className={`w-10 h-10 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-[#131C2B] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(19,28,43,0.04)] transition-colors ${
+                  focusMode ? '' : 'lg:hidden'
+                }`}
+              >
+                <PanelLeft className="w-4.5 h-4.5" />
+              </button>
+
+              <div className="relative flex items-center flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search files & folders…"
+                  aria-label="Search files and folders"
+                  className="w-full h-10 pl-10 pr-9 rounded-xl bg-white border border-slate-200 text-sm text-[#131C2B] placeholder:text-slate-400 shadow-[0_1px_2px_rgba(19,28,43,0.04)] focus:outline-none focus:border-[#1D5FA7]/50 focus:ring-2 focus:ring-[#1D5FA7]/15 transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 p-1 rounded-md text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Settings"
+                title="Settings"
+                className="w-10 h-10 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-[#131C2B] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(19,28,43,0.04)] transition-colors"
+              >
+                <Settings className="w-4.5 h-4.5" />
+              </button>
             </div>
           )}
 
@@ -1001,25 +1191,26 @@ function WorkspaceApp() {
               documents={documents}
               onOpenFolder={handleSelectFolder}
               onOpenDocument={handleOpenDocument}
+              onOpenItemOptions={setContextTarget}
               onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
               onNewDocument={(folderId, fileType = 'docx') =>
                 setModal({ type: 'createDoc', folderId, fileType })
               }
               onImportDocx={triggerImportDocx}
-              onLoadStarter={handleLoadStarter}
-              seeding={seeding}
               getFolderPath={getFolderPath}
             />
           ) : activeTab === 'tags' ? (
             <TagsView
               documents={documents}
               onOpenDocument={handleOpenDocument}
+              onOpenItemOptions={setContextTarget}
               getFolderPath={getFolderPath}
             />
           ) : activeTab === 'recent' ? (
             <RecentView
               documents={documents}
               onOpenDocument={handleOpenDocument}
+              onOpenItemOptions={setContextTarget}
               getFolderPath={getFolderPath}
             />
           ) : (
@@ -1030,13 +1221,12 @@ function WorkspaceApp() {
                 documents={documents}
                 onOpenFolder={handleSelectFolder}
                 onOpenDocument={handleOpenDocument}
+                onOpenItemOptions={setContextTarget}
                 onNewFolder={(parentId) => setModal({ type: 'createFolder', parentId })}
                 onNewDocument={(folderId, fileType = 'docx') =>
                   setModal({ type: 'createDoc', folderId, fileType })
                 }
                 onImportDocx={triggerImportDocx}
-                onLoadStarter={handleLoadStarter}
-                seeding={seeding}
                 getFolderPath={getFolderPath}
               />
             ) : (
@@ -1049,6 +1239,7 @@ function WorkspaceApp() {
                 allDocuments={documents}
                 onSelectFolder={handleSelectFolder}
                 onOpenDocument={handleOpenDocument}
+                onOpenItemOptions={setContextTarget}
                 onCreateSubfolder={(parentId) =>
                   setModal({ type: 'createFolder', parentId })
                 }
@@ -1056,13 +1247,6 @@ function WorkspaceApp() {
                   setModal({ type: 'createDoc', folderId, fileType })
                 }
                 onImportDocx={triggerImportDocx}
-                onRenameFolder={(folder) => setModal({ type: 'renameFolder', folder })}
-                onMoveFolder={(folder) => setModal({ type: 'moveFolder', folder })}
-                onDeleteFolder={(folder) => setModal({ type: 'deleteFolder', folder })}
-                onTogglePinFolder={(folder) => void handlePinFolder(folder)}
-                onMoveDocument={(docItem) => setModal({ type: 'moveDoc', doc: docItem })}
-                onDeleteDocument={(docItem) => setModal({ type: 'deleteDoc', doc: docItem })}
-                onTogglePinDocument={(docItem) => void handlePinDoc(docItem)}
               />
             )
           )}
@@ -1104,12 +1288,117 @@ function WorkspaceApp() {
         />
       )}
 
+      {modal?.type === 'renameDoc' && (
+        <RenameDocumentModal
+          initialTitle={modal.doc.title}
+          onSubmit={async (title) => {
+            await localRenameDocument(modal.doc, title);
+            showNotice(`Renamed to “${title}”`);
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'pasteName' && (
+        <PasteNameModal
+          itemType={modal.itemType}
+          suggestedName={modal.suggestedName}
+          destinationLabel={
+            modal.destFolderId ? getFolderPath(modal.destFolderId) : 'All Folders'
+          }
+          existingNames={modal.existingNames}
+          onSubmit={async (name) => {
+            await executeCopyPaste(modal.itemType, modal.item, modal.destFolderId, name);
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {contextTarget && (
+        <ItemActionSheet
+          target={contextTarget}
+          onOpen={() => {
+            if (contextTarget.itemType === 'folder') {
+              handleSelectFolder(contextTarget.item.id);
+            } else {
+              handleOpenDocument(contextTarget.item);
+            }
+          }}
+          onRename={() => {
+            if (contextTarget.itemType === 'folder') {
+              setModal({ type: 'renameFolder', folder: contextTarget.item });
+            } else {
+              setModal({ type: 'renameDoc', doc: contextTarget.item });
+            }
+          }}
+          onCopy={() => {
+            if (contextTarget.itemType === 'folder') {
+              setModal({ type: 'copyFolder', folder: contextTarget.item });
+            } else {
+              setModal({ type: 'copyDoc', doc: contextTarget.item });
+            }
+          }}
+          onMove={() => {
+            if (contextTarget.itemType === 'folder') {
+              setModal({ type: 'moveFolder', folder: contextTarget.item });
+            } else {
+              setModal({ type: 'moveDoc', doc: contextTarget.item });
+            }
+          }}
+          onTogglePin={() => {
+            if (contextTarget.itemType === 'folder') {
+              void handlePinFolder(contextTarget.item);
+            } else {
+              void handlePinDoc(contextTarget.item);
+            }
+          }}
+          onDelete={() => {
+            if (contextTarget.itemType === 'folder') {
+              setModal({ type: 'deleteFolder', folder: contextTarget.item });
+            } else {
+              setModal({ type: 'deleteDoc', doc: contextTarget.item });
+            }
+          }}
+          onClose={() => setContextTarget(null)}
+        />
+      )}
+
       {modal?.type === 'createDoc' && (
         <CreateDocumentModal
           folders={folders}
           initialFolderId={modal.folderId}
           initialFileType={modal.fileType}
           onSubmit={handleCreateDocumentSubmit}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'copyFolder' && (
+        <MoveItemModal
+          mode="copy"
+          itemType="folder"
+          itemId={modal.folder.id}
+          itemName={modal.folder.name}
+          currentParentId={modal.folder.parentId}
+          folders={folders}
+          onMove={(targetParentId) =>
+            handleCopyToDestination('folder', modal.folder, targetParentId)
+          }
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'copyDoc' && (
+        <MoveItemModal
+          mode="copy"
+          itemType="document"
+          itemId={modal.doc.id}
+          itemName={modal.doc.title}
+          currentParentId={modal.doc.folderId}
+          folders={folders}
+          onMove={(targetFolderId) =>
+            handleCopyToDestination('document', modal.doc, targetFolderId)
+          }
           onClose={() => setModal(null)}
         />
       )}
@@ -1195,7 +1484,6 @@ function WorkspaceApp() {
       {settingsOpen && (
         <SettingsModal
           storageConfig={storageConfig}
-          pageMargins={pageMargins}
           documentCount={documents.length}
           googleAccount={googleAccount}
           syncState={syncState}
@@ -1213,7 +1501,11 @@ function WorkspaceApp() {
             setStorageConfig(next);
             showNotice(`Save folder: ${next.displayLabel}`);
           }}
-          onChangePageMargins={handleChangeMargins}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((v) => !v)}
+          themePrefs={themePrefs}
+          themeStatus={themeStatus}
+          onChangeThemePrefs={setThemePrefs}
           onSyncAllNow={handleSyncAllNow}
           onBackupLibrary={handleBackupLibrary}
           onRestoreBackup={handleRestoreBackup}

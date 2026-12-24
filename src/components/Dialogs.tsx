@@ -161,6 +161,197 @@ export function FolderNameModal({
   );
 }
 
+/* ------------------ Rename Document Modal ------------------ */
+interface RenameDocumentModalProps {
+  initialTitle: string;
+  onSubmit: (title: string) => Promise<void> | void;
+  onClose: () => void;
+}
+
+export function RenameDocumentModal({
+  initialTitle,
+  onSubmit,
+  onClose,
+}: RenameDocumentModalProps) {
+  const [title, setTitle] = useState(initialTitle);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setError('Please enter a file name.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await onSubmit(trimmed);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not rename document.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Rename Document" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label
+            htmlFor="rename-doc-input"
+            className="block text-sm font-medium text-slate-700 mb-1.5"
+          >
+            File name
+          </label>
+          <input
+            id="rename-doc-input"
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={LIMITS.DOC_TITLE_MAX}
+            autoFocus
+            placeholder="e.g., Active and Passive Voice Notes"
+            className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[#1A2538]"
+          />
+        </div>
+
+        {error && <p className="text-xs text-red-600">{error}</p>}
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-4 py-2 rounded-lg bg-[#1A2538] text-white text-sm font-medium hover:bg-[#23324A] disabled:opacity-60 transition-colors"
+          >
+            {submitting ? 'Saving...' : 'Save Name'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+/* ------------------ Name Copied File / Folder Modal ------------------ */
+interface PasteNameModalProps {
+  itemType: 'folder' | 'document';
+  suggestedName: string;
+  destinationLabel: string;
+  existingNames: string[];
+  onSubmit: (name: string) => Promise<void> | void;
+  onClose: () => void;
+}
+
+export function PasteNameModal({
+  itemType,
+  suggestedName,
+  destinationLabel,
+  existingNames,
+  onSubmit,
+  onClose,
+}: PasteNameModalProps) {
+  const [name, setName] = useState(suggestedName);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const maxLen = itemType === 'folder' ? LIMITS.FOLDER_NAME_MAX : LIMITS.DOC_TITLE_MAX;
+
+  const takenSet = useMemo(
+    () => new Set(existingNames.map((n) => n.trim().toLowerCase())),
+    [existingNames],
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed =
+      itemType === 'document' ? name.trim().replace(/\.docx$/i, '').trim() : name.trim();
+    if (!trimmed) {
+      setError(`Please enter a ${itemType === 'folder' ? 'folder' : 'file'} name.`);
+      return;
+    }
+    if (takenSet.has(trimmed.toLowerCase())) {
+      setError(
+        `A ${itemType === 'folder' ? 'folder' : 'file'} named “${trimmed}” already exists in ${destinationLabel}.`,
+      );
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await onSubmit(trimmed);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not paste item.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={`Paste Duplicate ${itemType === 'folder' ? 'Folder' : 'File'}`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <p className="text-xs text-slate-600 leading-relaxed">
+          An item with this name already exists in{' '}
+          <span className="font-semibold text-[#131C2B]">{destinationLabel}</span>.
+          Use the numbered name below or enter a different name to avoid conflicts.
+        </p>
+
+        <div>
+          <label
+            htmlFor="paste-name-input"
+            className="block text-sm font-medium text-slate-700 mb-1.5"
+          >
+            New {itemType === 'folder' ? 'folder' : 'file'} name
+          </label>
+          <input
+            id="paste-name-input"
+            type="text"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (error) setError('');
+            }}
+            onFocus={(e) => e.currentTarget.select()}
+            maxLength={maxLen}
+            autoFocus
+            className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[#1A2538]"
+          />
+        </div>
+
+        {error && <p className="text-xs text-red-600">{error}</p>}
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-4 py-2 rounded-lg bg-[#1A2538] text-white text-sm font-medium hover:bg-[#23324A] disabled:opacity-60 transition-colors"
+          >
+            {submitting ? 'Pasting...' : 'Paste Copy'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
 /* ------------------ Create New Document / .docx Modal ------------------ */
 interface CreateDocumentModalProps {
   folders: Folder[];
@@ -304,18 +495,20 @@ export function CreateDocumentModal({
   );
 }
 
-/* ------------------ Move Folder / Document Modal ------------------ */
+/* ------------------ Move / Copy Folder or Document Modal ------------------ */
 interface MoveItemModalProps {
+  mode?: 'move' | 'copy';
   itemType: 'folder' | 'document';
   itemName: string;
   itemId: string;
   currentParentId: string;
   folders: Folder[];
-  onMove: (targetFolderId: string) => Promise<void> | void;
+  onMove: (targetFolderId: string) => Promise<boolean | void> | boolean | void;
   onClose: () => void;
 }
 
 export function MoveItemModal({
+  mode = 'move',
   itemType,
   itemName,
   itemId,
@@ -326,6 +519,7 @@ export function MoveItemModal({
 }: MoveItemModalProps) {
   const [selectedId, setSelectedId] = useState(currentParentId);
   const [submitting, setSubmitting] = useState(false);
+  const isCopy = mode === 'copy';
 
   const blockedIds = useMemo(() => {
     if (itemType === 'document') return new Set<string>();
@@ -359,15 +553,18 @@ export function MoveItemModal({
   const handleConfirm = async () => {
     setSubmitting(true);
     try {
-      await onMove(selectedId);
-      onClose();
+      const res = await onMove(selectedId);
+      if (res !== false) onClose();
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <ModalShell title={`Move “${itemName}”`} onClose={onClose}>
+    <ModalShell
+      title={`${isCopy ? 'Copy' : 'Move'} “${itemName}”`}
+      onClose={onClose}
+    >
       <p className="text-xs text-slate-500 mb-3">
         Choose the destination folder:
       </p>
@@ -412,11 +609,17 @@ export function MoveItemModal({
         </button>
         <button
           type="button"
-          disabled={submitting || selectedId === currentParentId}
+          disabled={submitting || (!isCopy && selectedId === currentParentId)}
           onClick={handleConfirm}
           className="px-4 py-2 rounded-lg bg-[#1A2538] text-white text-sm font-medium hover:bg-[#23324A] disabled:opacity-50 transition-colors"
         >
-          {submitting ? 'Moving...' : 'Move Here'}
+          {submitting
+            ? isCopy
+              ? 'Copying...'
+              : 'Moving...'
+            : isCopy
+              ? 'Copy Here'
+              : 'Move Here'}
         </button>
       </div>
     </ModalShell>

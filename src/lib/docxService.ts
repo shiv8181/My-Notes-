@@ -3,7 +3,10 @@ import {
   BorderStyle,
   Document,
   HeadingLevel,
+  ImageRun,
   Packer,
+  PageBreak as DocxPageBreak,
+  PageOrientation as DocxPageOrientation,
   Paragraph,
   ShadingType,
   Table,
@@ -14,7 +17,14 @@ import {
   WidthType,
 } from 'docx';
 import mammoth from 'mammoth';
-import { DEFAULT_PAGE_MARGINS, EDITOR_FONTS, type PageMargins } from '../types';
+import {
+  DEFAULT_PAGE_MARGINS,
+  EDITOR_FONTS,
+  type PageColumns,
+  type PageMargins,
+  type PageOrientation,
+} from '../types';
+import { formatListMarker, isPageBreakElement } from './editorExtensions';
 import { ensureDocxExtension, sanitizeHtml, stripDocxExtension } from './sanitize';
 
 export interface ImportedDocxResult {
@@ -147,9 +157,50 @@ function mapAlignment(
   }
 }
 
-function extractRuns(node: Node, style: TextStyleState): TextRun[] {
+function parseLineHeightTwips(raw: string | null | undefined, fallback = 340): number {
+  if (!raw) return fallback;
+  const num = parseFloat(raw.trim());
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  if (raw.trim().endsWith('%')) return Math.round((num / 100) * 240);
+  if (num >= 0.8 && num <= 4) return Math.round(num * 240);
+  return fallback;
+}
+
+function parseIndentTwips(el: HTMLElement): number {
+  const raw = el.style?.marginLeft || '';
+  const match = raw.match(/^([\d.]+)px$/i);
+  if (!match) return 0;
+  return Math.max(0, Math.min(2880, Math.round(parseFloat(match[1]) * 15)));
+}
+
+function dataUrlToUint8Array(src: string): { data: Uint8Array; type: 'png' | 'jpg' | 'gif' } | null {
+  const match = src.match(/^data:image\/(png|jpeg|jpg|gif);base64,([a-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const ext = match[1].toLowerCase() === 'png' ? 'png' : match[1].toLowerCase() === 'gif' ? 'gif' : 'jpg';
+  const binary = atob(match[2].replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return { data: bytes, type: ext };
+}
+
+function buildImageRun(imgEl: HTMLElement): ImageRun | null {
+  const src = imgEl.getAttribute('src') || '';
+  const parsed = dataUrlToUint8Array(src);
+  if (!parsed) return null;
+  const rawW = parseInt(imgEl.getAttribute('width') || '', 10);
+  const rawH = parseInt(imgEl.getAttribute('height') || '', 10);
+  const width = Number.isFinite(rawW) && rawW > 0 ? Math.min(540, rawW) : 360;
+  const height = Number.isFinite(rawH) && rawH > 0 ? Math.min(600, rawH) : Math.round(width * 0.65);
+  return new ImageRun({
+    data: parsed.data,
+    type: parsed.type,
+    transformation: { width, height },
+  });
+}
+
+function extractRuns(node: Node, style: TextStyleState): (TextRun | ImageRun)[] {
   if (node.nodeType === Node.TEXT_NODE) {
-    const text = node.textContent || '';
+    const text = (node.textContent || '').replace(/\u200B/g, '');
     if (!text) return [];
     return [
       new TextRun({
@@ -180,6 +231,11 @@ function extractRuns(node: Node, style: TextStyleState): TextRun[] {
 
   if (tag === 'br') {
     return [new TextRun({ break: 1 })];
+  }
+
+  if (tag === 'img') {
+    const imgRun = buildImageRun(el);
+    return imgRun ? [imgRun] : [];
   }
 
   const nextStyle: TextStyleState = { ...style };
@@ -218,7 +274,7 @@ function extractRuns(node: Node, style: TextStyleState): TextRun[] {
     if (szPx) nextStyle.sizeHalfPt = Math.round(szPx * 1.5);
   }
 
-  const runs: TextRun[] = [];
+  const runs: (TextRun | ImageRun)[] = [];
   el.childNodes.forEach((child) => {
     runs.push(...extractRuns(child, nextStyle));
   });
@@ -296,6 +352,8 @@ function buildDocxChildren(
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
     const alignment = mapAlignment(el.style?.textAlign || el.getAttribute('align'));
+    const indentLeft = parseIndentTwips(el);
+    const lineTwips = parseLineHeightTwips(el.style?.lineHeight, 340);
 
     if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
       const headingMap: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
@@ -309,7 +367,8 @@ function buildDocxChildren(
         new Paragraph({
           heading: headingMap[tag],
           alignment,
-          spacing: { before: 240, after: 110 },
+          indent: indentLeft > 0 ? { left: indentLeft } : undefined,
+          spacing: { before: 240, after: 110, line: lineTwips },
           children: extractRuns(el, {
             ...baseStyle,
             bold: true,
@@ -322,18 +381,19 @@ function buildDocxChildren(
     }
 
     if (tag === 'ul' || tag === 'ol') {
+      const listStyle = el.style?.listStyleType || null;
       const items = Array.from(el.children).filter(
         (c) => c.tagName.toLowerCase() === 'li',
       );
       items.forEach((li, index) => {
         const liEl = li as HTMLElement;
-        const prefix = tag === 'ol' ? `${index + 1}. ` : '• ';
+        const prefix = formatListMarker(tag, listStyle, index + 1);
         const runs = extractRuns(liEl, baseStyle);
         blocks.push(
           new Paragraph({
             alignment: mapAlignment(liEl.style?.textAlign || liEl.getAttribute('align')),
-            indent: { left: 480, hanging: 240 },
-            spacing: { after: 80 },
+            indent: { left: 480 + indentLeft, hanging: 260 },
+            spacing: { after: 80, line: lineTwips },
             children: [
               new TextRun({ text: prefix, font: docxFont, size: baseHalfPt, bold: tag === 'ol' }),
               ...runs,
@@ -348,7 +408,7 @@ function buildDocxChildren(
       blocks.push(
         new Paragraph({
           alignment,
-          indent: { left: 420, right: 320 },
+          indent: { left: 420 + indentLeft, right: 320 },
           shading: { type: ShadingType.CLEAR, fill: 'F4F6FA', color: 'auto' },
           border: {
             top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 6 },
@@ -356,7 +416,7 @@ function buildDocxChildren(
             left: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 10 },
             right: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1', space: 10 },
           },
-          spacing: { before: 160, after: 160 },
+          spacing: { before: 160, after: 160, line: lineTwips },
           children: extractRuns(el, { ...baseStyle, italics: true, color: '334155' }),
         }),
       );
@@ -364,15 +424,27 @@ function buildDocxChildren(
     }
 
     if (tag === 'hr') {
-      blocks.push(
-        new Paragraph({
-          spacing: { before: 160, after: 160 },
-          border: {
-            bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1', space: 1 },
-          },
-          children: [],
-        }),
-      );
+      if (isPageBreakElement(el)) {
+        blocks.push(new Paragraph({ children: [new DocxPageBreak()] }));
+      } else {
+        blocks.push(
+          new Paragraph({
+            spacing: { before: 160, after: 160 },
+            border: {
+              bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1', space: 1 },
+            },
+            children: [],
+          }),
+        );
+      }
+      return;
+    }
+
+    if (tag === 'img') {
+      const imgRun = buildImageRun(el);
+      if (imgRun) {
+        blocks.push(new Paragraph({ alignment, spacing: { after: 140 }, children: [imgRun] }));
+      }
       return;
     }
 
@@ -399,7 +471,8 @@ function buildDocxChildren(
     blocks.push(
       new Paragraph({
         alignment,
-        spacing: { after: 140, line: 340 },
+        indent: indentLeft > 0 ? { left: indentLeft } : undefined,
+        spacing: { after: 140, line: lineTwips },
         children: runs.length ? runs : [new TextRun('')],
       }),
     );
@@ -426,8 +499,12 @@ export async function buildDocxBlob(options: {
   fontFamily: string;
   baseFontSize: number;
   margins?: PageMargins;
+  orientation?: PageOrientation;
+  columns?: PageColumns;
 }): Promise<Blob> {
   const margins = options.margins || DEFAULT_PAGE_MARGINS;
+  const orientation: PageOrientation = options.orientation || 'portrait';
+  const columns: PageColumns = options.columns || 1;
   const topBottom = pxToTwips(margins.topBottomPx);
   const leftRight = pxToTwips(margins.leftRightPx);
 
@@ -437,6 +514,8 @@ export async function buildDocxBlob(options: {
     options.baseFontSize,
   );
 
+  // Standard A4 dimensions in twips (210mm x 297mm)
+  const isLandscape = orientation === 'landscape';
   const doc = new Document({
     title: options.title,
     styles: {
@@ -454,6 +533,13 @@ export async function buildDocxBlob(options: {
       {
         properties: {
           page: {
+            size: {
+              width: isLandscape ? 16838 : 11906,
+              height: isLandscape ? 11906 : 16838,
+              orientation: isLandscape
+                ? DocxPageOrientation.LANDSCAPE
+                : DocxPageOrientation.PORTRAIT,
+            },
             margin: {
               top: topBottom,
               bottom: topBottom,
@@ -461,6 +547,14 @@ export async function buildDocxBlob(options: {
               right: leftRight,
             },
           },
+          column:
+            columns === 2
+              ? {
+                  count: 2,
+                  space: 480,
+                  separate: true,
+                }
+              : undefined,
         },
         children,
       },
@@ -477,6 +571,8 @@ export async function exportDocumentToDocx(options: {
   fontFamily: string;
   baseFontSize: number;
   margins?: PageMargins;
+  orientation?: PageOrientation;
+  columns?: PageColumns;
 }): Promise<{ fileName: string; blob: Blob }> {
   const fileName = ensureDocxExtension(options.originalFileName || options.title);
   const blob = await buildDocxBlob({
@@ -485,6 +581,8 @@ export async function exportDocumentToDocx(options: {
     fontFamily: options.fontFamily,
     baseFontSize: options.baseFontSize,
     margins: options.margins,
+    orientation: options.orientation,
+    columns: options.columns,
   });
 
   return { fileName, blob };

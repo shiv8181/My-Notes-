@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   FilePlus2,
   FileText,
   Folder as FolderIcon,
@@ -31,9 +32,12 @@ interface FolderTreeProps {
   onCreateDocument: (folderId: string, defaultType?: DocFileType) => void;
   onImportDocx: (folderId: string) => void;
   onRenameFolder: (folder: Folder) => void;
+  onCopyFolder: (folder: Folder) => void;
   onMoveFolder: (folder: Folder) => void;
   onTogglePinFolder: (folder: Folder) => void;
   onDeleteFolder: (folder: Folder) => void;
+  onRenameDocument: (doc: NoteDocument) => void;
+  onCopyDocument: (doc: NoteDocument) => void;
   onMoveDocument: (doc: NoteDocument) => void;
   onDeleteDocument: (doc: NoteDocument) => void;
   onTogglePinDocument: (doc: NoteDocument) => void;
@@ -54,9 +58,12 @@ export function FolderTree({
   onCreateDocument,
   onImportDocx,
   onRenameFolder,
+  onCopyFolder,
   onMoveFolder,
   onTogglePinFolder,
   onDeleteFolder,
+  onRenameDocument,
+  onCopyDocument,
   onMoveDocument,
   onDeleteDocument,
   onTogglePinDocument,
@@ -270,6 +277,18 @@ export function FolderTree({
                     onClick={(e) => {
                       e.stopPropagation();
                       setOpenActionMenuId(null);
+                      onSelectFolder(folder.id);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Open</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenActionMenuId(null);
                       onRenameFolder(folder);
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
@@ -282,12 +301,24 @@ export function FolderTree({
                     onClick={(e) => {
                       e.stopPropagation();
                       setOpenActionMenuId(null);
+                      onCopyFolder(folder);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Copy</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenActionMenuId(null);
                       onMoveFolder(folder);
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
                   >
                     <FolderInput className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Move to…</span>
+                    <span>Move</span>
                   </button>
                   <button
                     role="menuitem"
@@ -299,7 +330,7 @@ export function FolderTree({
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
                   >
                     <Pin className="w-3.5 h-3.5 text-slate-500" />
-                    <span>{folder.isPinned ? 'Unpin' : 'Pin to Home'}</span>
+                    <span>{folder.isPinned ? 'Unpin' : 'Pin'}</span>
                   </button>
                   <div className="my-1 border-t border-slate-100" />
                   <button
@@ -403,8 +434,44 @@ export function FolderTree({
           {openActionMenuId === `doc-${docItem.id}` && (
             <div
               role="menu"
-              className="absolute right-0 top-7 w-40 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-50 text-slate-700"
+              className="absolute right-0 top-7 w-44 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-50 text-slate-700"
             >
+              <button
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenActionMenuId(null);
+                  onOpenDocument(docItem);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
+                <span>Open</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenActionMenuId(null);
+                  onRenameDocument(docItem);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                <span>Rename</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenActionMenuId(null);
+                  onCopyDocument(docItem);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+              >
+                <Copy className="w-3.5 h-3.5 text-slate-500" />
+                <span>Copy</span>
+              </button>
               <button
                 role="menuitem"
                 onClick={(e) => {
@@ -412,10 +479,10 @@ export function FolderTree({
                   setOpenActionMenuId(null);
                   onMoveDocument(docItem);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
               >
                 <FolderInput className="w-3.5 h-3.5 text-slate-500" />
-                <span>Move to…</span>
+                <span>Move</span>
               </button>
               <button
                 role="menuitem"
@@ -424,10 +491,10 @@ export function FolderTree({
                   setOpenActionMenuId(null);
                   onTogglePinDocument(docItem);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-slate-50 text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-slate-50 text-left"
               >
                 <Pin className="w-3.5 h-3.5 text-slate-500" />
-                <span>{docItem.isPinned ? 'Unpin' : 'Pin to Home'}</span>
+                <span>{docItem.isPinned ? 'Unpin' : 'Pin'}</span>
               </button>
               <div className="my-1 border-t border-slate-100" />
               <button
@@ -437,7 +504,7 @@ export function FolderTree({
                   setOpenActionMenuId(null);
                   onDeleteDocument(docItem);
                 }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50 text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-red-600 hover:bg-red-50 text-left"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete</span>

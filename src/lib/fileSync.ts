@@ -2,9 +2,17 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { jsPDF } from 'jspdf';
-import type { Folder, NoteDocument, PageMargins, StorageLocationConfig } from '../types';
+import type {
+  Folder,
+  NoteDocument,
+  PageColumns,
+  PageMargins,
+  PageOrientation,
+  StorageLocationConfig,
+} from '../types';
 import { DEFAULT_PAGE_MARGINS } from '../types';
 import { buildDocxBlob, exportDocumentToDocx, triggerBlobDownload } from './docxService';
+import { formatListMarker, isPageBreakElement } from './editorExtensions';
 import { loadMeta, saveMeta } from './localDb';
 import { ensureDocxExtension, sanitizeHtml } from './sanitize';
 
@@ -280,6 +288,8 @@ export async function exportOrSaveDocx(
     fontFamily: string;
     baseFontSize: number;
     margins?: PageMargins;
+    orientation?: PageOrientation;
+    columns?: PageColumns;
   },
 ): Promise<string> {
   const { fileName, blob } = await exportDocumentToDocx(options);
@@ -359,67 +369,255 @@ function normalizePdfText(raw: string): string {
     .trim();
 }
 
+function parsePdfColor(raw: string | null | undefined): [number, number, number] | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1);
+    if (/^[0-9a-f]{6}$/.test(hex)) {
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+      ];
+    }
+    if (/^[0-9a-f]{3}$/.test(hex)) {
+      return [
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16),
+      ];
+    }
+  }
+  const rgb = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (rgb) {
+    return [
+      Math.max(0, Math.min(255, parseInt(rgb[1], 10))),
+      Math.max(0, Math.min(255, parseInt(rgb[2], 10))),
+      Math.max(0, Math.min(255, parseInt(rgb[3], 10))),
+    ];
+  }
+  return undefined;
+}
+
+function parsePdfSizePt(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  const px = trimmed.match(/^([\d.]+)px$/);
+  if (px) return Math.max(7, Math.min(40, parseFloat(px[1]) * 0.75));
+  const pt = trimmed.match(/^([\d.]+)pt$/);
+  if (pt) return Math.max(7, Math.min(40, parseFloat(pt[1])));
+  return undefined;
+}
+
+interface PdfStyledToken {
+  text: string;
+  font: 'times' | 'helvetica' | 'courier';
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  sizePt: number;
+  color: [number, number, number];
+}
+
+function pdfFontStyle(bold: boolean, italic: boolean): 'normal' | 'bold' | 'italic' | 'bolditalic' {
+  if (bold && italic) return 'bolditalic';
+  if (bold) return 'bold';
+  if (italic) return 'italic';
+  return 'normal';
+}
+
 function buildPdfBlob(options: {
   title: string;
   contentHtml: string;
   fontFamily: string;
   baseFontSize: number;
   margins?: PageMargins;
+  orientation?: PageOrientation;
+  columns?: PageColumns;
 }): Blob {
   const margins = options.margins || DEFAULT_PAGE_MARGINS;
-  const pdf = new jsPDF({ unit: 'pt', format: 'a4' });
+  const orientation: PageOrientation = options.orientation || 'portrait';
+  const columns: PageColumns = options.columns || 1;
+  const pdf = new jsPDF({ orientation, unit: 'pt', format: 'a4' });
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const marginX = Math.max(20, Math.min(72, Math.round(margins.leftRightPx * 0.75)));
   const marginY = Math.max(20, Math.min(72, Math.round(margins.topBottomPx * 0.75)));
-  const contentWidth = pageWidth - marginX * 2;
+  const totalContentWidth = pageWidth - marginX * 2;
+  const colGap = columns === 2 ? 24 : 0;
+  const colWidth = columns === 2 ? (totalContentWidth - colGap) / 2 : totalContentWidth;
+  let activeCol = 0;
+  const colOriginX = () => marginX + activeCol * (colWidth + colGap);
+  const contentWidth = colWidth;
   const baseFont = mapPdfFontFamily(options.fontFamily);
-  const bodySize = Math.max(9, Math.min(18, options.baseFontSize * 0.75));
+  const bodySize = Math.max(9, Math.min(20, options.baseFontSize * 0.75));
   let cursorY = marginY;
+
+  const drawColumnRule = () => {
+    if (columns === 2) {
+      const midX = marginX + colWidth + colGap / 2;
+      pdf.setDrawColor(226, 232, 240);
+      pdf.setLineWidth(0.75);
+      pdf.line(midX, marginY, midX, pageHeight - marginY);
+    }
+  };
+  drawColumnRule();
 
   const ensureSpace = (needed: number) => {
     if (cursorY + needed > pageHeight - marginY) {
-      pdf.addPage();
-      cursorY = marginY;
+      if (columns === 2 && activeCol === 0) {
+        activeCol = 1;
+        cursorY = marginY;
+      } else {
+        pdf.addPage();
+        activeCol = 0;
+        cursorY = marginY;
+        drawColumnRule();
+      }
     }
   };
 
-  const renderWrappedText = (
-    text: string,
+  const collectTokens = (node: Node, state: Omit<PdfStyledToken, 'text'>): PdfStyledToken[] => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const txt = (node.textContent || '').replace(/\u00A0/g, ' ').replace(/\u200B/g, '');
+      if (!txt) return [];
+      return [{ text: txt, ...state }];
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return [];
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'br') return [{ text: '\n', ...state }];
+
+    const next = { ...state };
+    if (tag === 'b' || tag === 'strong') next.bold = true;
+    if (tag === 'i' || tag === 'em') next.italic = true;
+    if (tag === 'u') next.underline = true;
+    if (tag === 'code') next.font = 'courier';
+    if (el.style) {
+      if (el.style.fontWeight === 'bold' || parseInt(el.style.fontWeight, 10) >= 600) next.bold = true;
+      if (el.style.fontStyle === 'italic') next.italic = true;
+      if (el.style.textDecoration?.includes('underline')) next.underline = true;
+      if (el.style.fontFamily) next.font = mapPdfFontFamily(el.style.fontFamily);
+      const sz = parsePdfSizePt(el.style.fontSize);
+      if (sz) next.sizePt = sz;
+      const clr = parsePdfColor(el.style.color);
+      if (clr) next.color = clr;
+    }
+
+    const out: PdfStyledToken[] = [];
+    el.childNodes.forEach((child) => out.push(...collectTokens(child, next)));
+    return out;
+  };
+
+  const renderStyledBlock = (
+    el: HTMLElement | null,
     opts: {
       size: number;
-      style?: 'normal' | 'bold' | 'italic';
+      bold?: boolean;
+      italic?: boolean;
       color?: [number, number, number];
       indent?: number;
       prefix?: string;
       spaceAfter?: number;
       lineFactor?: number;
       drawQuoteBar?: boolean;
+      align?: 'left' | 'center' | 'right' | 'justify';
+      fallbackText?: string;
     },
   ) => {
-    const cleaned = normalizePdfText(text);
-    if (!cleaned) return;
     const indent = opts.indent ?? 0;
-    const lineHeight = opts.size * (opts.lineFactor ?? 1.48);
     const availableWidth = Math.max(60, contentWidth - indent);
-    pdf.setFont(baseFont, opts.style ?? 'normal');
-    pdf.setFontSize(opts.size);
-    const [r, g, b] = opts.color ?? [30, 41, 59];
-    pdf.setTextColor(r, g, b);
+    const startState: Omit<PdfStyledToken, 'text'> = {
+      font: baseFont,
+      bold: Boolean(opts.bold),
+      italic: Boolean(opts.italic),
+      underline: false,
+      sizePt: opts.size,
+      color: opts.color ?? [30, 41, 59],
+    };
 
-    const lines = pdf.splitTextToSize(
-      opts.prefix ? `${opts.prefix}${cleaned}` : cleaned,
-      availableWidth,
-    ) as string[];
+    const rawTokens: PdfStyledToken[] = [];
+    if (opts.prefix) {
+      rawTokens.push({ text: opts.prefix, ...startState, bold: Boolean(opts.bold || opts.prefix.match(/^\d+\./)) });
+    }
+    if (el) {
+      rawTokens.push(...collectTokens(el, startState));
+    } else if (opts.fallbackText) {
+      rawTokens.push({ text: opts.fallbackText, ...startState });
+    }
 
+    const hasVisibleText = rawTokens.some((t) => t.text.trim().length > 0);
+    if (!hasVisibleText) {
+      cursorY += opts.size * 0.65;
+      return;
+    }
+
+    // Break tokens into word-level segments preserving newline markers
+    const chunks: (PdfStyledToken & { width: number })[] = [];
+    for (const tok of rawTokens) {
+      const segments = tok.text.split(/(\n|[ \t]+)/);
+      for (const seg of segments) {
+        if (!seg) continue;
+        pdf.setFont(tok.font, pdfFontStyle(tok.bold, tok.italic));
+        pdf.setFontSize(tok.sizePt);
+        const w = seg === '\n' ? 0 : pdf.getTextWidth(seg);
+        chunks.push({ ...tok, text: seg, width: w });
+      }
+    }
+
+    // Wrap into lines
+    const lines: (PdfStyledToken & { width: number })[][] = [];
+    let currentLine: (PdfStyledToken & { width: number })[] = [];
+    let currentWidth = 0;
+    for (const chunk of chunks) {
+      if (chunk.text === '\n') {
+        lines.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+        continue;
+      }
+      if (currentLine.length === 0 && /^[ \t]+$/.test(chunk.text)) continue;
+      if (currentWidth + chunk.width > availableWidth && currentLine.length > 0 && !/^[ \t]+$/.test(chunk.text)) {
+        lines.push(currentLine);
+        currentLine = [];
+        currentWidth = 0;
+      }
+      currentLine.push(chunk);
+      currentWidth += chunk.width;
+    }
+    if (currentLine.length > 0) lines.push(currentLine);
+
+    const align = opts.align || 'left';
     for (const line of lines) {
+      // Trim trailing whitespace on each line
+      while (line.length > 0 && /^[ \t]+$/.test(line[line.length - 1].text)) line.pop();
+      const maxSize = Math.max(opts.size, ...line.map((c) => c.sizePt));
+      const lineHeight = maxSize * (opts.lineFactor ?? 1.48);
       ensureSpace(lineHeight);
       if (opts.drawQuoteBar) {
         pdf.setDrawColor(148, 163, 184);
         pdf.setLineWidth(2);
-        pdf.line(marginX + indent - 10, cursorY - opts.size + 2, marginX + indent - 10, cursorY + 4);
+        pdf.line(colOriginX() + indent - 10, cursorY, colOriginX() + indent - 10, cursorY + lineHeight);
       }
-      pdf.text(line, marginX + indent, cursorY + opts.size * 0.85);
+      const lineW = line.reduce((sum, c) => sum + c.width, 0);
+      let x = colOriginX() + indent;
+      if (align === 'center') x = colOriginX() + indent + Math.max(0, (availableWidth - lineW) / 2);
+      else if (align === 'right') x = colOriginX() + indent + Math.max(0, availableWidth - lineW);
+
+      const baselineY = cursorY + maxSize * 0.9;
+      for (const piece of line) {
+        pdf.setFont(piece.font, pdfFontStyle(piece.bold, piece.italic));
+        pdf.setFontSize(piece.sizePt);
+        pdf.setTextColor(piece.color[0], piece.color[1], piece.color[2]);
+        pdf.text(piece.text, x, baselineY);
+        if (piece.underline && piece.text.trim()) {
+          pdf.setDrawColor(piece.color[0], piece.color[1], piece.color[2]);
+          pdf.setLineWidth(0.5);
+          pdf.line(x, baselineY + 1.5, x + piece.width, baselineY + 1.5);
+        }
+        x += piece.width;
+      }
       cursorY += lineHeight;
     }
     cursorY += opts.spaceAfter ?? 6;
@@ -428,10 +626,7 @@ function buildPdfBlob(options: {
   const renderTable = (tableEl: HTMLTableElement) => {
     const rows = Array.from(tableEl.querySelectorAll('tr'));
     if (rows.length === 0) return;
-    const colCount = Math.max(
-      1,
-      ...rows.map((tr) => tr.querySelectorAll('th, td').length),
-    );
+    const colCount = Math.max(1, ...rows.map((tr) => tr.querySelectorAll('th, td').length));
     const colWidth = contentWidth / colCount;
     const cellPad = 6;
     const cellFontSize = Math.max(8, bodySize - 1);
@@ -458,7 +653,7 @@ function buildPdfBlob(options: {
 
       ensureSpace(rowHeight);
       for (let cIdx = 0; cIdx < colCount; cIdx++) {
-        const x = marginX + cIdx * colWidth;
+        const x = colOriginX() + cIdx * colWidth;
         if (isHeader) {
           pdf.setFillColor(241, 245, 249);
           pdf.rect(x, cursorY, colWidth, rowHeight, 'F');
@@ -477,23 +672,39 @@ function buildPdfBlob(options: {
     cursorY += 10;
   };
 
-  // Document title
-  const titleText = normalizePdfText(options.title || 'Untitled Document');
-  renderWrappedText(titleText, {
-    size: Math.max(18, bodySize + 6),
-    style: 'bold',
-    color: [15, 23, 42],
-    spaceAfter: 12,
-    lineFactor: 1.25,
-  });
+  const renderImage = (imgEl: HTMLElement) => {
+    const src = imgEl.getAttribute('src') || '';
+    const match = src.match(/^data:image\/(png|jpeg|jpg);base64,/i);
+    if (!match) return;
+    const format = match[1].toLowerCase() === 'png' ? 'PNG' : 'JPEG';
+    const rawW = parseInt(imgEl.getAttribute('width') || '', 10);
+    const drawW = Number.isFinite(rawW) && rawW > 0 ? Math.min(contentWidth, rawW * 0.75) : Math.min(contentWidth, 260);
+    const drawH = drawW * 0.62;
+    ensureSpace(drawH + 10);
+    try {
+      pdf.addImage(src, format, colOriginX(), cursorY, drawW, drawH);
+      cursorY += drawH + 10;
+    } catch {
+      // Skip unreadable image data gracefully
+    }
+  };
 
-  // Subtle rule below title
-  pdf.setDrawColor(226, 232, 240);
-  pdf.setLineWidth(0.75);
-  pdf.line(marginX, cursorY - 4, pageWidth - marginX, cursorY - 4);
-  cursorY += 8;
+  const getBlockAlign = (el: HTMLElement): 'left' | 'center' | 'right' | 'justify' => {
+    const a = (el.style?.textAlign || el.getAttribute('align') || 'left').toLowerCase();
+    if (a === 'center' || a === 'right' || a === 'justify') return a;
+    return 'left';
+  };
 
-  // Parse sanitized HTML safely via DOMParser
+  const getBlockIndentPt = (el: HTMLElement): number => {
+    const m = (el.style?.marginLeft || '').match(/^([\d.]+)px$/i);
+    return m ? Math.min(144, Math.round(parseFloat(m[1]) * 0.75)) : 0;
+  };
+
+  const getLineFactor = (el: HTMLElement, fallback = 1.48): number => {
+    const n = parseFloat(el.style?.lineHeight || '');
+    return Number.isFinite(n) && n >= 0.9 && n <= 3.5 ? n : fallback;
+  };
+
   const safeHtml = sanitizeHtml(options.contentHtml || '<p></p>');
   const parser = new DOMParser();
   const parsedDoc = parser.parseFromString(safeHtml, 'text/html');
@@ -502,71 +713,88 @@ function buildPdfBlob(options: {
     if (node.nodeType === Node.TEXT_NODE) {
       const txt = node.textContent || '';
       if (normalizePdfText(txt)) {
-        renderWrappedText(txt, { size: bodySize, spaceAfter: 6 });
+        renderStyledBlock(null, { size: bodySize, spaceAfter: 6, fallbackText: txt });
       }
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
+    const align = getBlockAlign(el);
+    const extraIndent = getBlockIndentPt(el);
+    const lineFactor = getLineFactor(el);
 
     if (tag === 'h1') {
       cursorY += 6;
-      renderWrappedText(el.textContent || '', {
+      renderStyledBlock(el, {
         size: bodySize + 6,
-        style: 'bold',
+        bold: true,
         color: [15, 23, 42],
         spaceAfter: 8,
-        lineFactor: 1.28,
+        lineFactor: getLineFactor(el, 1.28),
+        indent: extraIndent,
+        align,
       });
     } else if (tag === 'h2') {
       cursorY += 5;
-      renderWrappedText(el.textContent || '', {
+      renderStyledBlock(el, {
         size: bodySize + 3.5,
-        style: 'bold',
+        bold: true,
         color: [15, 23, 42],
         spaceAfter: 6,
-        lineFactor: 1.32,
+        lineFactor: getLineFactor(el, 1.32),
+        indent: extraIndent,
+        align,
       });
     } else if (tag === 'h3') {
       cursorY += 4;
-      renderWrappedText(el.textContent || '', {
+      renderStyledBlock(el, {
         size: bodySize + 1.5,
-        style: 'bold',
+        bold: true,
         color: [30, 41, 59],
         spaceAfter: 5,
-        lineFactor: 1.35,
+        lineFactor: getLineFactor(el, 1.35),
+        indent: extraIndent,
+        align,
       });
     } else if (tag === 'blockquote') {
-      renderWrappedText(el.textContent || '', {
+      renderStyledBlock(el, {
         size: bodySize,
-        style: 'italic',
+        italic: true,
         color: [51, 65, 85],
-        indent: 16,
+        indent: 16 + extraIndent,
         spaceAfter: 8,
         drawQuoteBar: true,
+        lineFactor,
+        align,
       });
     } else if (tag === 'ul') {
+      const listStyle = el.style?.listStyleType || null;
+      let idx = 1;
       Array.from(el.children).forEach((child) => {
         if (child.tagName.toLowerCase() === 'li') {
-          renderWrappedText(child.textContent || '', {
+          renderStyledBlock(child as HTMLElement, {
             size: bodySize,
-            indent: 14,
-            prefix: '• ',
+            indent: 14 + extraIndent,
+            prefix: formatListMarker('ul', listStyle, idx),
             spaceAfter: 4,
+            lineFactor,
           });
+          idx++;
         }
       });
       cursorY += 4;
     } else if (tag === 'ol') {
+      const listStyle = el.style?.listStyleType || null;
       let index = 1;
       Array.from(el.children).forEach((child) => {
         if (child.tagName.toLowerCase() === 'li') {
-          renderWrappedText(child.textContent || '', {
+          renderStyledBlock(child as HTMLElement, {
             size: bodySize,
-            indent: 16,
-            prefix: `${index}. `,
+            indent: 18 + extraIndent,
+            prefix: formatListMarker('ol', listStyle, index),
             spaceAfter: 4,
+            lineFactor,
           });
           index++;
         }
@@ -574,12 +802,21 @@ function buildPdfBlob(options: {
       cursorY += 4;
     } else if (tag === 'table') {
       renderTable(el as HTMLTableElement);
+    } else if (tag === 'img') {
+      renderImage(el);
     } else if (tag === 'hr') {
-      ensureSpace(14);
-      pdf.setDrawColor(203, 213, 225);
-      pdf.setLineWidth(0.75);
-      pdf.line(marginX, cursorY + 4, pageWidth - marginX, cursorY + 4);
-      cursorY += 14;
+      if (isPageBreakElement(el)) {
+        pdf.addPage();
+        activeCol = 0;
+        cursorY = marginY;
+        drawColumnRule();
+      } else {
+        ensureSpace(14);
+        pdf.setDrawColor(203, 213, 225);
+        pdf.setLineWidth(0.75);
+        pdf.line(colOriginX(), cursorY + 4, colOriginX() + contentWidth, cursorY + 4);
+        cursorY += 14;
+      }
     } else if (tag === 'p' || tag === 'div') {
       const hasBlockChild = Array.from(el.children).some((ch) =>
         ['p', 'div', 'h1', 'h2', 'h3', 'ul', 'ol', 'blockquote', 'table', 'hr'].includes(
@@ -588,13 +825,16 @@ function buildPdfBlob(options: {
       );
       if (hasBlockChild) {
         Array.from(el.childNodes).forEach(walkNode);
+      } else if (el.querySelector('img')) {
+        Array.from(el.childNodes).forEach((ch) => {
+          if (ch.nodeType === Node.ELEMENT_NODE && (ch as HTMLElement).tagName.toLowerCase() === 'img') {
+            renderImage(ch as HTMLElement);
+          } else if (normalizePdfText(ch.textContent || '')) {
+            renderStyledBlock(null, { size: bodySize, fallbackText: ch.textContent || '', indent: extraIndent, align, lineFactor });
+          }
+        });
       } else {
-        const text = el.textContent || '';
-        if (normalizePdfText(text)) {
-          renderWrappedText(text, { size: bodySize, spaceAfter: 6 });
-        } else {
-          cursorY += bodySize * 0.6;
-        }
+        renderStyledBlock(el, { size: bodySize, spaceAfter: 6, indent: extraIndent, align, lineFactor });
       }
     } else {
       Array.from(el.childNodes).forEach(walkNode);
@@ -615,6 +855,8 @@ export async function exportOrSavePdf(
     fontFamily: string;
     baseFontSize: number;
     margins?: PageMargins;
+    orientation?: PageOrientation;
+    columns?: PageColumns;
   },
 ): Promise<string> {
   const safeFile = ensurePdfExtension(

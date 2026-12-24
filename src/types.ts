@@ -154,6 +154,9 @@ export const DEFAULT_PAGE_MARGINS: PageMargins = {
   leftRightPx: 40,
 };
 
+export type PageOrientation = 'portrait' | 'landscape';
+export type PageColumns = 1 | 2;
+
 export type StorageLocationMode = 'internal' | 'android-documents' | 'android-external' | 'directory-picker';
 
 export interface StorageLocationConfig {

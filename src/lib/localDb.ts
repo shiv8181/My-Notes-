@@ -668,6 +668,201 @@ export async function localDeleteDocument(docId: string): Promise<void> {
   await emitDocs();
 }
 
+export async function localRenameDocument(
+  docItem: NoteDocument,
+  newTitle: string,
+): Promise<void> {
+  const trimmed = newTitle.trim().slice(0, LIMITS.DOC_TITLE_MAX);
+  if (!trimmed) throw new Error('Please enter a file name.');
+  const nowMs = Date.now();
+  const ownerId = docItem.ownerId || activeAccountId;
+  const updated: NoteDocument = {
+    ...docItem,
+    ownerId,
+    title: trimmed,
+    originalFileName:
+      docItem.fileType === 'docx'
+        ? ensureDocxExtension(trimmed)
+        : (docItem.originalFileName || trimmed).slice(0, LIMITS.FILE_NAME_MAX),
+    syncUpdatedAtMs: nowMs,
+    updatedAt: new Date(nowMs),
+  };
+  await putRecord(STORE_DOCS, updated);
+  await enqueueSyncOp(ownerId, 'document', docItem.id, 'upsertDoc', nowMs);
+  await emitDocs();
+}
+
+function stripDocxExt(name: string): string {
+  return name.trim().replace(/\.docx$/i, '').trim();
+}
+
+export function hasNameConflict(name: string, existingNames: string[]): boolean {
+  const target = name.trim().toLowerCase();
+  if (!target) return false;
+  return existingNames.some((n) => n.trim().toLowerCase() === target);
+}
+
+/**
+ * Generates a unique numbered copy name like "Notes (1)", "Notes (2)", etc.
+ * If the source already ends with " (n)" or " (Copy)", strips that suffix first
+ * so copying "Notes (1)" produces "Notes (2)" instead of "Notes (1) (1)".
+ */
+export function getUniqueCopyName(
+  sourceName: string,
+  existingNames: string[],
+  maxLen: number,
+): string {
+  const cleaned = sourceName.trim();
+  const baseStem =
+    cleaned.replace(/\s+\((?:\d+|copy)\)$/i, '').trim() || cleaned || 'Untitled';
+  const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()));
+
+  if (!taken.has(cleaned.toLowerCase())) {
+    return cleaned.slice(0, maxLen);
+  }
+
+  for (let n = 1; n < 10000; n++) {
+    const suffix = ` (${n})`;
+    const maxStemLen = Math.max(1, maxLen - suffix.length);
+    const candidate = `${baseStem.slice(0, maxStemLen).trimEnd()}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `${baseStem.slice(0, Math.max(1, maxLen - 12))} (${Date.now()})`.slice(0, maxLen);
+}
+
+export async function localCopyDocument(
+  docItem: NoteDocument,
+  targetFolderId: string,
+  allDocs: NoteDocument[] = [],
+  customTitle?: string,
+): Promise<{ id: string; title: string; originalFileName: string }> {
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const ownerId = activeAccountId;
+  const cleanTarget = targetFolderId.trim();
+
+  const existingNamesInTarget: string[] = [];
+  for (const d of allDocs) {
+    if ((d.folderId || '') !== cleanTarget) continue;
+    existingNamesInTarget.push(d.title);
+    if (d.originalFileName) {
+      existingNamesInTarget.push(stripDocxExt(d.originalFileName));
+    }
+  }
+
+  const desired = customTitle ? stripDocxExt(customTitle) : docItem.title;
+  const title = getUniqueCopyName(desired, existingNamesInTarget, LIMITS.DOC_TITLE_MAX);
+  const originalFileName =
+    docItem.fileType === 'docx' ? ensureDocxExtension(title) : title;
+
+  const newId = generateSafeId('doc');
+  const copy: NoteDocument = {
+    ...docItem,
+    id: newId,
+    ownerId,
+    folderId: cleanTarget,
+    title,
+    originalFileName,
+    isPinned: false,
+    syncUpdatedAtMs: nowMs,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await putRecord(STORE_DOCS, copy);
+  await enqueueSyncOp(ownerId, 'document', newId, 'upsertDoc', nowMs);
+  await emitDocs();
+  return { id: newId, title, originalFileName };
+}
+
+export async function localCopyFolderCascade(
+  sourceFolder: Folder,
+  targetParentId: string,
+  allFolders: Folder[],
+  allDocs: NoteDocument[],
+  customName?: string,
+): Promise<{ id: string; name: string }> {
+  const cleanTarget = targetParentId.trim();
+  if (cleanTarget === sourceFolder.id) {
+    throw new Error('A folder cannot be copied inside itself.');
+  }
+  const descendants = collectLocalDescendantFolderIds(sourceFolder.id, allFolders);
+  if (cleanTarget && descendants.includes(cleanTarget)) {
+    throw new Error('A folder cannot be copied inside one of its subfolders.');
+  }
+
+  const existingNamesInTarget = allFolders
+    .filter((f) => (f.parentId || '') === cleanTarget)
+    .map((f) => f.name);
+  const desiredRootName = customName ? customName.trim() : sourceFolder.name;
+  const rootName = getUniqueCopyName(
+    desiredRootName,
+    existingNamesInTarget,
+    LIMITS.FOLDER_NAME_MAX,
+  );
+
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const ownerId = activeAccountId;
+  const idMap = new Map<string, string>();
+  const newFolders: Folder[] = [];
+  const newDocs: NoteDocument[] = [];
+
+  const toCopyIds = [sourceFolder.id, ...descendants];
+  const folderById = new Map(allFolders.map((f) => [f.id, f]));
+
+  for (const oldId of toCopyIds) {
+    const f = folderById.get(oldId);
+    if (!f) continue;
+    const newId = generateSafeId('fld');
+    idMap.set(oldId, newId);
+    const isRootOfCopy = oldId === sourceFolder.id;
+    const parentId = isRootOfCopy ? cleanTarget : idMap.get(f.parentId) || cleanTarget;
+    const name = isRootOfCopy ? rootName : f.name;
+    newFolders.push({
+      id: newId,
+      ownerId,
+      name,
+      parentId,
+      sortOrder: f.sortOrder,
+      isPinned: false,
+      syncUpdatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  for (const d of allDocs) {
+    const mappedFolderId = idMap.get(d.folderId);
+    if (!mappedFolderId) continue;
+    const newDocId = generateSafeId('doc');
+    newDocs.push({
+      ...d,
+      id: newDocId,
+      ownerId,
+      folderId: mappedFolderId,
+      isPinned: false,
+      syncUpdatedAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  for (const nf of newFolders) {
+    await putRecord(STORE_FOLDERS, nf);
+    await enqueueSyncOp(ownerId, 'folder', nf.id, 'upsertFolder', nowMs);
+  }
+  for (const nd of newDocs) {
+    await putRecord(STORE_DOCS, nd);
+    await enqueueSyncOp(ownerId, 'document', nd.id, 'upsertDoc', nowMs);
+  }
+
+  await emitFolders();
+  await emitDocs();
+  return { id: idMap.get(sourceFolder.id) || '', name: rootName };
+}
+
 export async function localSeedStarter(): Promise<{
   subjectsId: string;
   litId: string;

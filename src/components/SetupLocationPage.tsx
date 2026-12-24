@@ -26,7 +26,7 @@ interface SetupLocationPageProps {
   onGoogleSignIn: () => Promise<void>;
   onGoogleSwitchAccount: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
-  onComplete: (config: StorageLocationConfig, createStarterFolders: boolean) => Promise<void>;
+  onComplete: (config: StorageLocationConfig) => Promise<void>;
 }
 
 export function SetupLocationPage({
@@ -47,7 +47,6 @@ export function SetupLocationPage({
   const [pickedWebConfig, setPickedWebConfig] = useState<StorageLocationConfig | null>(null);
   const [browserStorageSelected, setBrowserStorageSelected] = useState(false);
 
-  const [createStarter, setCreateStarter] = useState(true);
   const [busy, setBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -135,7 +134,7 @@ export function SetupLocationPage({
       }
 
       saveStorageLocationConfig(config);
-      await onComplete(config, createStarter);
+      await onComplete(config);
     } catch (err) {
       setLocationError(err instanceof Error ? err.message : 'Could not set up folder.');
     } finally {
@@ -326,19 +325,6 @@ export function SetupLocationPage({
                 )}
               </button>
             )}
-
-            {/* Starter folders toggle */}
-            <label className="flex items-start gap-2.5 cursor-pointer select-none pt-0.5">
-              <input
-                type="checkbox"
-                checked={createStarter}
-                onChange={(e) => setCreateStarter(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1A2538] focus:ring-[#1A2538]"
-              />
-              <span className="text-xs text-slate-600 leading-relaxed">
-                Create starter <strong className="text-slate-800">Subjects → English Literature / English Grammar</strong> folders
-              </span>
-            </label>
 
             {locationError && (
               <p

@@ -84,24 +84,73 @@
 .doc-editor p {
   margin-top: 0;
   margin-bottom: 0.65em;
+  min-height: 1.2em;
 }
 
 .doc-editor ul {
   list-style-type: disc;
-  padding-left: 1.6em;
+  padding-left: 1.65em;
   margin-top: 0.35em;
   margin-bottom: 0.7em;
 }
 
 .doc-editor ol {
   list-style-type: decimal;
-  padding-left: 1.6em;
+  padding-left: 1.75em;
   margin-top: 0.35em;
   margin-bottom: 0.7em;
 }
 
 .doc-editor li {
   margin-bottom: 0.25em;
+}
+
+.doc-editor li > p {
+  margin-bottom: 0.15em;
+}
+
+/* Word-style 2-column (left & right) writing layout */
+.doc-editor-cols-2 .ProseMirror {
+  column-count: 2;
+  column-gap: 32px;
+  column-rule: 1px solid #E2E8F0;
+}
+
+.doc-editor-cols-2 .ProseMirror .tableWrapper {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  break-inside: avoid;
+  column-span: none;
+  margin: 0.75em 0;
+}
+
+.doc-editor-cols-2 .ProseMirror table {
+  column-span: none;
+  width: 100% !important;
+  max-width: 100%;
+  min-width: 0 !important;
+  margin: 0;
+  table-layout: fixed;
+  break-inside: avoid;
+}
+
+.doc-editor-cols-2 .ProseMirror table col {
+  width: auto !important;
+  min-width: 0 !important;
+}
+
+.doc-editor-cols-2 .ProseMirror th,
+.doc-editor-cols-2 .ProseMirror td {
+  min-width: 0;
+  padding: 0.35em 0.45em;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.doc-editor-cols-2 .ProseMirror hr[style*="break-after"],
+.doc-editor-cols-2 .ProseMirror hr[style*="page-break-after"] {
+  column-span: all;
 }
 
 .doc-editor blockquote {
@@ -120,11 +169,50 @@
   margin: 1.4em 0;
 }
 
+.doc-editor hr[style*="break-after"],
+.doc-editor hr[style*="page-break-after"] {
+  border: 0;
+  border-top: 1.5px dashed #94A3B8;
+  margin: 1.2em 0;
+  position: relative;
+  height: 0;
+}
+
+.doc-editor hr[style*="break-after"]::after,
+.doc-editor hr[style*="page-break-after"]::after {
+  content: "Page Break";
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #FFFFFF;
+  color: #64748B;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 0 8px;
+}
+
+.doc-editor img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 0.75em 0;
+  display: inline-block;
+}
+
+.doc-editor img.ProseMirror-selectednode {
+  outline: 2px solid #1D5FA7;
+  outline-offset: 2px;
+}
+
 .doc-editor table {
   width: 100%;
   border-collapse: collapse;
   margin: 1em 0;
   font-size: 0.95em;
+  table-layout: fixed;
 }
 
 .doc-editor th,
@@ -133,12 +221,36 @@
   padding: 0.55em 0.75em;
   text-align: left;
   vertical-align: top;
+  position: relative;
+  min-width: 56px;
 }
 
 .doc-editor th {
   background-color: #F1F5F9;
   font-weight: 600;
   color: #0F172A;
+}
+
+.doc-editor .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(29, 95, 167, 0.12);
+  pointer-events: none;
+}
+
+.doc-editor .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: -2px;
+  width: 4px;
+  background-color: #1D5FA7;
+  pointer-events: none;
+}
+
+.doc-editor.resize-cursor {
+  cursor: col-resize;
 }
 
 .doc-editor a {
@@ -150,6 +262,19 @@
 .doc-editor mark {
   border-radius: 2px;
   padding: 0 2px;
+}
+
+.doc-editor sub,
+.doc-editor sup {
+  font-size: 0.75em;
+}
+
+.doc-editor code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: #F1F5F9;
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
 }
 
 /* Subtle custom scrollbars */
@@ -216,3 +341,495 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ============================================================
+   Dark Mode Theme — Warm Dark Brown Default (or Dynamic Wallpaper / Preset)
+   Workspace chrome uses var(--dark-*) while document paper sheets
+   (.doc-page-sheet and .doc-reading-surface) stay soft warm-white
+   so black/colored text and highlights never conflict with the background.
+   ============================================================ */
+html.dark,
+html.dark body {
+  background-color: var(--dark-canvas, #1A1410);
+  color: #F2EAE1;
+  color-scheme: dark;
+}
+
+html.dark *:focus-visible {
+  outline-color: var(--accent-dark, #E8B85A);
+}
+
+/* App shell, editor desk & main canvas */
+html.dark .bg-\[\#F6F8FB\],
+html.dark .bg-\[\#F4F7FB\],
+html.dark .bg-\[\#F8FAFC\],
+html.dark .bg-\[\#E6EBF1\] {
+  background-color: var(--dark-canvas, #1A1410);
+}
+
+/* Elevated surfaces: cards, sidebar, drawer, modals, toolbars */
+html.dark .bg-white:not(.doc-page-sheet):not(.doc-reading-surface) {
+  background-color: var(--dark-surface, #241C16);
+}
+
+html.dark .bg-white\/95,
+html.dark .bg-white\/90,
+html.dark .bg-white\/80 {
+  background-color: var(--dark-surface, #241C16);
+}
+
+/* Secondary / subtle surfaces */
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/90,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/50 {
+  background-color: var(--dark-surface-2, #2C221B);
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/80,
+html.dark .bg-slate-100\/70 {
+  background-color: var(--dark-surface-3, #352920);
+}
+
+html.dark .bg-slate-200,
+html.dark .bg-slate-200\/80,
+html.dark .bg-slate-200\/70,
+html.dark .bg-slate-200\/60 {
+  background-color: var(--dark-hover, #403227);
+}
+
+html.dark .bg-\[\#EEF2F7\] {
+  background-color: var(--dark-surface-3, #362A21);
+}
+
+html.dark .bg-\[\#EBF2FA\],
+html.dark .bg-\[\#DCE8F6\] {
+  background-color: var(--accent-soft-dark, #3A2C1E);
+}
+
+html.dark .bg-\[\#FBF3DF\] {
+  background-color: var(--accent-soft-dark, #3D301C);
+}
+
+/* Navy headers & buttons shift to rich espresso brown (or dynamic wallpaper/preset) */
+html.dark .bg-\[\#1A2538\],
+html.dark .bg-\[\#131C2B\] {
+  background-color: var(--brand-to, #3A2B20);
+  color: #F7EFE5;
+}
+
+html.dark .bg-\[\#23324A\] {
+  background-color: var(--accent-primary-hover, #453427);
+}
+
+html.dark .from-\[\#1A2538\].to-\[\#23324A\] {
+  background-color: var(--brand-from, #2A1E16);
+  background-image: linear-gradient(
+    to bottom,
+    var(--brand-from, #2A1E16),
+    var(--brand-to, #3A2B20)
+  );
+}
+
+html.dark .hover\:bg-\[\#23324A\]:hover {
+  background-color: var(--accent-primary-hover, #4C3A2C);
+}
+
+/* Hover / active states */
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-50\/80:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-100\/80:hover,
+html.dark .hover\:bg-slate-200:hover,
+html.dark .active\:bg-slate-100:active {
+  background-color: var(--dark-hover, #3B2E24);
+}
+
+html.dark .hover\:bg-\[\#DCE8F6\]:hover {
+  background-color: var(--accent-soft-hover-dark, #4A3826);
+}
+
+html.dark .hover\:bg-red-50:hover {
+  background-color: #3E2220;
+}
+
+/* Borders & dividers */
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-300,
+html.dark .border-slate-300\/80 {
+  border-color: var(--dark-border, #3E3126);
+}
+
+html.dark .divide-slate-100 > :not(:last-child),
+html.dark .divide-slate-200 > :not(:last-child) {
+  border-color: var(--dark-border, #33271E);
+}
+
+html.dark .border-\[\#1A2538\] {
+  border-color: var(--accent-border-dark, #E8B85A);
+}
+
+html.dark .border-\[\#1D5FA7\]\/20,
+html.dark .border-\[\#1D5FA7\]\/30,
+html.dark .border-\[\#1D5FA7\]\/25 {
+  border-color: var(--accent-border-dark, rgba(232, 184, 90, 0.35));
+}
+
+html.dark .border-\[\#E8B85A\]\/50 {
+  border-color: var(--accent-border-dark, rgba(232, 184, 90, 0.45));
+}
+
+/* Text colors (warm cream & sand) */
+html.dark .text-\[\#131C2B\],
+html.dark .text-\[\#172133\],
+html.dark .text-\[\#1A2538\],
+html.dark .text-\[\#1E293B\],
+html.dark .text-\[\#162338\],
+html.dark .text-\[\#0F172A\],
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #F5EFE8;
+}
+
+html.dark .text-slate-700 {
+  color: #DDD1C4;
+}
+
+html.dark .text-slate-600 {
+  color: #C7B8A8;
+}
+
+html.dark .text-slate-500 {
+  color: #B09E8C;
+}
+
+html.dark .text-slate-400 {
+  color: #968473;
+}
+
+html.dark .text-\[\#1D5FA7\] {
+  color: var(--accent-dark, #E8B85A);
+}
+
+html.dark .text-\[\#C28A20\],
+html.dark .text-\[\#B8801A\] {
+  color: var(--accent-dark, #F0C46C);
+}
+
+html.dark .hover\:text-\[\#131C2B\]:hover,
+html.dark .hover\:text-slate-800:hover,
+html.dark .hover\:text-slate-900:hover {
+  color: #FFFFFF;
+}
+
+html.dark .placeholder\:text-slate-400::placeholder {
+  color: #968473;
+}
+
+/* Keep dark ink inside bright amber action buttons */
+html.dark .bg-\[\#D49A2A\],
+html.dark .bg-\[\#D49A2A\] .text-\[\#131C2B\],
+html.dark .bg-\[\#C28A20\],
+html.dark .bg-\[\#C28A20\] .text-\[\#131C2B\] {
+  color: #1A1410;
+}
+
+/* Status pills & alerts in dark mode */
+html.dark .bg-red-50 {
+  background-color: #3B2020;
+}
+html.dark .border-red-200 {
+  border-color: #6B3131;
+}
+html.dark .text-red-700,
+html.dark .text-red-600 {
+  color: #FCA5A5;
+}
+html.dark .bg-amber-50,
+html.dark .bg-amber-100 {
+  background-color: #3A2C16;
+}
+html.dark .border-amber-200,
+html.dark .border-amber-300 {
+  border-color: #705424;
+}
+html.dark .text-amber-800,
+html.dark .text-amber-900 {
+  color: #FCD34D;
+}
+html.dark .text-emerald-700 {
+  color: #6EE7B7;
+}
+html.dark .bg-emerald-50 {
+  background-color: #1E2F23;
+}
+
+/* Form inputs inside modals/search */
+html.dark input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]),
+html.dark select,
+html.dark textarea {
+  background-color: var(--dark-canvas, #19130F);
+  color: #F5EFE8;
+  border-color: var(--dark-border, #45372B);
+}
+
+/* ============================================================
+   Dynamic Accent Palette (Android Material You Wallpaper or Settings Preset)
+   Applies cleanly in both Light & Dark mode while leaving doc paper untouched.
+   ============================================================ */
+html.has-custom-accent *:focus-visible {
+  outline-color: var(--accent-primary);
+}
+
+html.has-custom-accent .from-\[\#1A2538\].to-\[\#23324A\],
+html.dark.has-custom-accent .from-\[\#1A2538\].to-\[\#23324A\] {
+  background-color: var(--brand-from);
+  background-image: linear-gradient(to bottom, var(--brand-from), var(--brand-to));
+}
+
+html.has-custom-accent:not(.dark) .bg-\[\#1A2538\],
+html.has-custom-accent:not(.dark) .bg-\[\#131C2B\] {
+  background-color: var(--accent-primary);
+  color: var(--accent-on-primary);
+}
+
+html.has-custom-accent:not(.dark) .hover\:bg-\[\#23324A\]:hover,
+html.has-custom-accent:not(.dark) .bg-\[\#23324A\] {
+  background-color: var(--accent-primary-hover);
+}
+
+html.has-custom-accent:not(.dark) .bg-\[\#EBF2FA\] {
+  background-color: var(--accent-soft);
+}
+
+html.has-custom-accent:not(.dark) .bg-\[\#DCE8F6\],
+html.has-custom-accent:not(.dark) .hover\:bg-\[\#DCE8F6\]:hover {
+  background-color: var(--accent-soft-hover);
+}
+
+html.has-custom-accent:not(.dark) .bg-\[\#FBF3DF\] {
+  background-color: var(--accent-soft);
+}
+
+html.has-custom-accent:not(.dark) .text-\[\#1D5FA7\],
+html.has-custom-accent:not(.dark) .text-\[\#C28A20\],
+html.has-custom-accent:not(.dark) .text-\[\#B8801A\] {
+  color: var(--accent-text);
+}
+
+html.has-custom-accent:not(.dark) .border-\[\#1A2538\],
+html.has-custom-accent:not(.dark) .border-\[\#1D5FA7\]\/20,
+html.has-custom-accent:not(.dark) .border-\[\#1D5FA7\]\/25,
+html.has-custom-accent:not(.dark) .border-\[\#1D5FA7\]\/30 {
+  border-color: var(--accent-border);
+}
+
+html.has-custom-accent .text-\[\#E8B85A\] {
+  color: var(--accent-dark);
+}
+
+html.has-custom-accent .bg-\[\#1D5FA7\] {
+  background-color: var(--accent-primary);
+}
+
+html.has-custom-accent .hover\:bg-\[\#184E8A\]:hover {
+  background-color: var(--accent-primary-hover);
+}
+
+html.has-custom-accent .bg-\[\#D49A2A\] {
+  background-color: var(--accent-primary);
+  color: var(--accent-on-primary);
+}
+
+html.has-custom-accent .bg-\[\#D49A2A\] .text-\[\#131C2B\] {
+  color: var(--accent-on-primary);
+}
+
+/* Keep document paper sheets soft warm-white so black & colored text stay 100% readable */
+html.dark .print-paper {
+  background-color: transparent;
+}
+
+html.dark .doc-page-sheet,
+html.dark .doc-page-sheet.bg-white {
+  background-color: #FAF6F0;
+  border-color: var(--dark-border, #4E3E31);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+html.dark .doc-reading-surface,
+html.dark .doc-reading-surface.bg-white {
+  background-color: #FAF6F0;
+}
+
+html.dark .doc-page-sheet > span {
+  color: #C7B8A8;
+}
+
+html.dark .print-paper .doc-editor,
+html.dark .print-paper .doc-editor p,
+html.dark .print-paper .doc-editor li,
+html.dark .print-paper .doc-editor td,
+html.dark .doc-reading-surface .doc-editor,
+html.dark .doc-reading-surface .doc-editor p,
+html.dark .doc-reading-surface .doc-editor li,
+html.dark .doc-reading-surface .doc-editor td {
+  color: #1E1914;
+}
+
+html.dark .print-paper .doc-editor h1,
+html.dark .print-paper .doc-editor h2,
+html.dark .print-paper .doc-editor h3,
+html.dark .print-paper .doc-editor th,
+html.dark .doc-reading-surface .doc-editor h1,
+html.dark .doc-reading-surface .doc-editor h2,
+html.dark .doc-reading-surface .doc-editor h3,
+html.dark .doc-reading-surface .doc-editor th {
+  color: #130F0B;
+}
+
+html.dark .print-paper .doc-editor a,
+html.dark .doc-reading-surface .doc-editor a {
+  color: #1D5FA7;
+}
+
+html.dark .print-paper .doc-editor blockquote,
+html.dark .doc-reading-surface .doc-editor blockquote {
+  background-color: #EFE8DE;
+  color: #3A3026;
+  border-color: #D5C8B8;
+}
+
+html.dark .print-paper .doc-editor th,
+html.dark .doc-reading-surface .doc-editor th {
+  background-color: #EAE1D5;
+}
+
+html.dark .print-paper .doc-editor th,
+html.dark .print-paper .doc-editor td,
+html.dark .doc-reading-surface .doc-editor th,
+html.dark .doc-reading-surface .doc-editor td {
+  border-color: #D5C8B8;
+}
+
+html.dark .print-paper .doc-editor hr[style*="break-after"]::after,
+html.dark .print-paper .doc-editor hr[style*="page-break-after"]::after,
+html.dark .doc-reading-surface .doc-editor hr[style*="break-after"]::after,
+html.dark .doc-reading-surface .doc-editor hr[style*="page-break-after"]::after {
+  background: #FAF6F0;
+  color: #6B5D4F;
+}
+
+/* Custom scrollbars in dark mode */
+html.dark .thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--dark-border, #4E3E31);
+}
+html.dark .thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--dark-hover, #675242);
+}
+
+/* ============================================================
+   True AMOLED Pitch Black (battery saver — pure #000000 everywhere)
+   Uses crisp hairline borders instead of tinted gray/black backgrounds.
+   ============================================================ */
+html.dark.pitch-black,
+html.dark.pitch-black body,
+html.dark.pitch-black .app-shell,
+html.dark.pitch-black .bg-white:not(.doc-page-sheet):not(.doc-reading-surface),
+html.dark.pitch-black .bg-white\/95,
+html.dark.pitch-black .bg-white\/90,
+html.dark.pitch-black .bg-white\/80,
+html.dark.pitch-black .bg-slate-50,
+html.dark.pitch-black .bg-slate-50\/90,
+html.dark.pitch-black .bg-slate-50\/80,
+html.dark.pitch-black .bg-slate-50\/70,
+html.dark.pitch-black .bg-slate-50\/60,
+html.dark.pitch-black .bg-slate-50\/50,
+html.dark.pitch-black .bg-slate-100,
+html.dark.pitch-black .bg-slate-100\/80,
+html.dark.pitch-black .bg-slate-100\/70,
+html.dark.pitch-black .bg-slate-200,
+html.dark.pitch-black .bg-slate-200\/80,
+html.dark.pitch-black .bg-slate-200\/70,
+html.dark.pitch-black .bg-slate-200\/60,
+html.dark.pitch-black .bg-\[\#F6F8FB\],
+html.dark.pitch-black .bg-\[\#F4F7FB\],
+html.dark.pitch-black .bg-\[\#F8FAFC\],
+html.dark.pitch-black .bg-\[\#E6EBF1\],
+html.dark.pitch-black .bg-\[\#EEF2F7\],
+html.dark.pitch-black .bg-\[\#EBF2FA\],
+html.dark.pitch-black .bg-\[\#DCE8F6\],
+html.dark.pitch-black .bg-\[\#FBF3DF\],
+html.dark.pitch-black .bg-\[\#1A2538\],
+html.dark.pitch-black .bg-\[\#131C2B\],
+html.dark.pitch-black .bg-\[\#23324A\],
+html.dark.pitch-black .bg-red-50,
+html.dark.pitch-black .bg-amber-50,
+html.dark.pitch-black .bg-amber-100,
+html.dark.pitch-black .bg-emerald-50,
+html.dark.pitch-black input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]),
+html.dark.pitch-black select,
+html.dark.pitch-black textarea {
+  background-color: #000000;
+  background-image: none;
+}
+
+/* Always keep document paper sheets soft warm-white even in Pitch Black mode */
+html.dark.pitch-black .doc-page-sheet,
+html.dark.pitch-black .doc-page-sheet.bg-white,
+html.dark.pitch-black .doc-reading-surface,
+html.dark.pitch-black .doc-reading-surface.bg-white {
+  background-color: #FAF6F0 !important;
+}
+
+html.dark.pitch-black .from-\[\#1A2538\].to-\[\#23324A\] {
+  background-color: #000000;
+  background-image: none;
+}
+
+html.dark.pitch-black .bg-\[\#1A2538\],
+html.dark.pitch-black .bg-\[\#131C2B\],
+html.dark.pitch-black .bg-\[\#23324A\],
+html.dark.pitch-black .bg-\[\#EEF2F7\],
+html.dark.pitch-black .bg-\[\#EBF2FA\],
+html.dark.pitch-black .bg-\[\#FBF3DF\] {
+  border-color: #333333;
+}
+
+html.dark.pitch-black .border-slate-100,
+html.dark.pitch-black .border-slate-200,
+html.dark.pitch-black .border-slate-200\/80,
+html.dark.pitch-black .border-slate-300,
+html.dark.pitch-black .border-slate-300\/80 {
+  border-color: #262626;
+}
+
+html.dark.pitch-black .divide-slate-100 > :not(:last-child),
+html.dark.pitch-black .divide-slate-200 > :not(:last-child) {
+  border-color: #1F1F1F;
+}
+
+html.dark.pitch-black .shadow-sm,
+html.dark.pitch-black .shadow-md,
+html.dark.pitch-black .shadow-lg,
+html.dark.pitch-black .shadow-xl {
+  box-shadow: none;
+}
+
+/* Always force pure white when printing */
+@media print {
+  html.dark,
+  html.dark body,
+  html.dark .print-paper,
+  html.dark .doc-page-sheet,
+  html.dark .doc-reading-surface {
+    background-color: #FFFFFF !important;
+    color: #1E293B !important;
+  }
+}
+

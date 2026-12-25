@@ -80,6 +80,11 @@ export function saveStorageLocationConfig(config: StorageLocationConfig): void {
 
 export function supportsWebDirectoryPicker(): boolean {
   if (Capacitor.isNativePlatform()) return false;
+  try {
+    if (window.self !== window.top) return false;
+  } catch {
+    return false;
+  }
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function';
 }
 

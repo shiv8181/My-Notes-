@@ -413,6 +413,10 @@ export function DocumentEditor({
   const readingZoomRef = useRef(readingZoom);
   const viewModeRef = useRef(viewMode);
   const editorRootRef = useRef<HTMLDivElement>(null);
+  const readingInnerRef = useRef<HTMLDivElement>(null);
+  const [readingHeight, setReadingHeight] = useState<number>(0);
+  const readingScale = readingZoom / 100;
+  const readingBaseWidth = Math.min(740, Math.max(240, containerWidth - (containerWidth < 640 ? 32 : 64)));
   useEffect(() => {
     viewScaleRef.current = viewScale;
   }, [viewScale]);
@@ -834,7 +838,8 @@ export function DocumentEditor({
       const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
       const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
       pinchStartDist = dist;
-      pinchStartScale = viewScaleRef.current;
+      pinchStartScale =
+        viewModeRef.current === 'print' ? viewScaleRef.current : readingZoomRef.current / 100;
       pinchStartReadingPct = readingZoomRef.current;
       pinchAnchorX = midX;
       pinchAnchorY = midY;
@@ -858,7 +863,13 @@ export function DocumentEditor({
           scroller.scrollTop = Math.max(0, pinchFocalContentY * nextScale - pinchAnchorY);
         });
       } else {
-        setReadingZoom(clampReadingZoomPct(pinchStartReadingPct * ratio));
+        const nextPct = clampReadingZoomPct(pinchStartReadingPct * ratio);
+        const nextScale = nextPct / 100;
+        setReadingZoom(nextPct);
+        window.requestAnimationFrame(() => {
+          scroller.scrollLeft = Math.max(0, pinchFocalContentX * nextScale - pinchAnchorX);
+          scroller.scrollTop = Math.max(0, pinchFocalContentY * nextScale - pinchAnchorY);
+        });
       }
     };
 
@@ -905,6 +916,25 @@ export function DocumentEditor({
       canvasRef.current.scrollLeft = 0;
     }
   }, [viewMode]);
+
+  // Keep Reading View scaled wrapper height synchronized with its unscaled content height
+  useEffect(() => {
+    if (viewMode !== 'reading') return;
+    const inner = readingInnerRef.current;
+    if (!inner) return;
+    const measure = () => {
+      const next = Math.ceil(inner.scrollHeight || inner.offsetHeight || 0);
+      setReadingHeight((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(inner);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [viewMode, readingBaseWidth, baseFontFamily, baseFontSize, columns, wordCount]);
 
   // Save handler wired cleanly to parent App.tsx
   const persistNow = useCallback(
@@ -1672,16 +1702,6 @@ export function DocumentEditor({
                 >
                   <AlignJustify className="w-4 h-4" />
                 </ToolbarBtn>
-
-                <button
-                  type="button"
-                  onClick={(e) => togglePopover('lineSpacing', e.currentTarget, 168)}
-                  title="Line spacing"
-                  aria-label="Line spacing"
-                  className="inline-flex items-center gap-0.5 h-8 px-2 rounded-lg text-[11px] font-medium text-slate-700 hover:bg-slate-100 shrink-0 tabular-nums"
-                >
-                  <span>↕ {activeLineHeight}</span>
-                </button>
 
                 <Divider />
 
@@ -2717,10 +2737,10 @@ export function DocumentEditor({
           const nextPage = Math.max(1, Math.min(pageCount, Math.floor(focusY / stride) + 1));
           setCurrentPage((prev) => (prev === nextPage ? prev : nextPage));
         }}
-        className={`flex-1 overflow-y-auto thin-scroll overscroll-contain doc-no-native-zoom ${
+        className={`flex-1 overflow-y-auto overflow-x-auto thin-scroll overscroll-contain doc-no-native-zoom ${
           viewMode === 'print'
-            ? 'overflow-x-auto px-2 sm:px-6 py-4 sm:py-7 pb-12'
-            : 'overflow-x-hidden bg-white doc-reading-surface px-4 sm:px-8 py-5 pb-12'
+            ? 'px-2 sm:px-6 py-4 sm:py-7 pb-12'
+            : 'bg-white doc-reading-surface px-4 sm:px-8 py-5 pb-12'
         }`}
       >
         {viewMode === 'print' ? (
@@ -2789,18 +2809,31 @@ export function DocumentEditor({
             </div>
           </div>
         ) : (
-          /* Mobile / Reading View — comfortable edge-to-edge reflowed sheet scaled by readingZoom */
+          /* Mobile / Reading View — true proportional zoom matching Print Layout (keeps inline sizes & line spacing exact) */
           <div
-            className={`mx-auto max-w-[740px] min-h-full ${columns === 2 ? 'doc-editor-cols-2' : ''}`}
+            className="relative mx-auto shrink-0"
             style={{
-              fontFamily: `"${baseFontFamily}", Georgia, serif`,
-              fontSize: `${Math.max(10, Math.round(Math.max(15, baseFontSize) * (readingZoom / 100)))}px`,
-            }}
-            onClick={(e) => {
-              if (e.target === e.currentTarget && editor) editor.commands.focus('end');
+              width: `${Math.round(readingBaseWidth * readingScale)}px`,
+              height: readingHeight > 0 ? `${Math.round(readingHeight * readingScale)}px` : undefined,
+              minHeight: '100%',
             }}
           >
-            <EditorContent editor={editor} />
+            <div
+              ref={readingInnerRef}
+              className={`min-h-full cursor-text ${columns === 2 ? 'doc-editor-cols-2' : ''}`}
+              style={{
+                width: `${readingBaseWidth}px`,
+                fontFamily: `"${baseFontFamily}", Georgia, serif`,
+                fontSize: `${Math.max(15, baseFontSize)}px`,
+                transform: readingScale !== 1 ? `scale(${readingScale})` : undefined,
+                transformOrigin: 'top left',
+              }}
+              onClick={(e) => {
+                if (e.target === e.currentTarget && editor) editor.commands.focus('end');
+              }}
+            >
+              <EditorContent editor={editor} />
+            </div>
           </div>
         )}
       </div>

@@ -60,7 +60,7 @@ export function SetupLocationPage({
   const hasValidLocation = isNative
     ? androidTarget !== null
     : canPickWebDir
-      ? pickedWebConfig !== null
+      ? pickedWebConfig !== null || browserStorageSelected
       : browserStorageSelected;
 
   const handlePickWebFolder = async () => {
@@ -119,7 +119,7 @@ export function SetupLocationPage({
               : `Documents / ${cleanName}`,
           setupDone: true,
         };
-      } else if (canPickWebDir && pickedWebConfig) {
+      } else if (canPickWebDir && pickedWebConfig && !browserStorageSelected) {
         config = {
           ...pickedWebConfig,
           setupDone: true,
@@ -137,6 +137,25 @@ export function SetupLocationPage({
       await onComplete(config);
     } catch (err) {
       setLocationError(err instanceof Error ? err.message : 'Could not set up folder.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSkipWebSetup = async () => {
+    setBusy(true);
+    setLocationError(null);
+    try {
+      const config: StorageLocationConfig = {
+        mode: 'internal',
+        folderName: cleanName,
+        displayLabel: `Browser Storage / ${cleanName}`,
+        setupDone: true,
+      };
+      saveStorageLocationConfig(config);
+      await onComplete(config);
+    } catch (err) {
+      setLocationError(err instanceof Error ? err.message : 'Could not open My Notes.');
     } finally {
       setBusy(false);
     }
@@ -449,7 +468,17 @@ export function SetupLocationPage({
                 </>
               )}
             </button>
-            {!hasValidLocation && (
+            {!isNative && (
+              <button
+                type="button"
+                disabled={busy || authBusy}
+                onClick={() => void handleSkipWebSetup()}
+                className="w-full h-9 rounded-lg text-xs font-semibold text-slate-600 hover:text-[#131C2B] hover:bg-slate-100 transition-colors disabled:opacity-50"
+              >
+                Skip for now (use Browser Storage)
+              </button>
+            )}
+            {!hasValidLocation && isNative && (
               <p className="text-[11px] text-slate-400 text-center">
                 Select a storage location above to continue
               </p>

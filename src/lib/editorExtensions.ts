@@ -324,13 +324,13 @@ export const PaginationDecorations = Extension.create({
             if (meta) {
               const decos: Decoration[] = [];
               for (const g of meta) {
-                const rounded = Math.round(g.gapPx);
-                if (rounded <= 0 || g.pos < 0 || g.pos > tr.doc.content.size) continue;
+                const precise = Math.round(g.gapPx * 100) / 100;
+                if (precise <= 0 || g.pos < 0 || g.pos > tr.doc.content.size) continue;
                 if (g.kind === 'li' && g.nodeSize && g.pos + g.nodeSize <= tr.doc.content.size) {
                   decos.push(
                     Decoration.node(g.pos, g.pos + g.nodeSize, {
                       'data-pm-li-gap': '1',
-                      style: `margin-top: ${rounded}px !important;`,
+                      style: `margin-top: ${precise}px !important;`,
                     }),
                   );
                 } else {
@@ -342,13 +342,13 @@ export const PaginationDecorations = Extension.create({
                         el.className = 'pm-page-gap';
                         el.setAttribute('aria-hidden', 'true');
                         el.contentEditable = 'false';
-                        el.style.height = `${rounded}px`;
+                        el.style.height = `${precise}px`;
                         return el;
                       },
                       {
                         side: -1,
                         ignoreSelection: true,
-                        key: `pm-pg-${g.pos}-${rounded}`,
+                        key: `pm-pg-${g.pos}-${Math.round(precise * 100)}`,
                       },
                     ),
                   );

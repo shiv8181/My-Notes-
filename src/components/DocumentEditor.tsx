@@ -578,7 +578,7 @@ export function DocumentEditor({
           if (desiredShift <= 0.5) return;
           const actualGap = Math.max(0, naturalTop - prevNaturalBottom);
           const uncollapseBonus = Math.max(0, prevMB + currMT - actualGap);
-          const widgetHeight = Math.max(1, desiredShift - uncollapseBonus);
+          const widgetHeight = Math.round(Math.max(0.5, desiredShift - uncollapseBonus) * 100) / 100;
           const actualShift = widgetHeight + uncollapseBonus;
           nextGaps.push({ pos, gapPx: widgetHeight, kind: 'widget' });
           cumulativeShift += actualShift;
@@ -636,14 +636,15 @@ export function DocumentEditor({
               ) {
                 const desiredLiShift = (liPage + 1) * stride - liShiftedTop;
                 if (desiredLiShift > 0.5) {
-                  const newLiMT = Math.max(prevLiMB, currLiMT) + desiredLiShift;
+                  const baseLiMargin = Math.max(prevLiMB, currLiMT);
+                  const newLiMT = Math.round((baseLiMargin + desiredLiShift) * 100) / 100;
                   nextGaps.push({
                     pos: liPos,
                     nodeSize: liNode.nodeSize,
                     gapPx: newLiMT,
                     kind: 'li',
                   });
-                  cumulativeShift += desiredLiShift;
+                  cumulativeShift += newLiMT - baseLiMargin;
                 }
               }
               prevLiMB = currLiMB;
@@ -667,7 +668,7 @@ export function DocumentEditor({
     }
 
     const nextSig = nextGaps
-      .map((g) => `${g.kind === 'li' ? 'l' : 'w'}:${g.pos}:${Math.round(g.gapPx)}`)
+      .map((g) => `${g.kind === 'li' ? 'l' : 'w'}:${g.pos}:${Math.round(g.gapPx * 100)}`)
       .join('|');
 
     if (nextSig !== lastGapsSigRef.current) {

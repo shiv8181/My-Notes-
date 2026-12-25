@@ -877,27 +877,34 @@ export function DocumentEditor({
       }
     };
 
-    root.addEventListener('gesturestart', blockGesture, { passive: false });
-    root.addEventListener('gesturechange', blockGesture, { passive: false });
-    root.addEventListener('touchmove', onRootTouchMove, { passive: false });
-    root.addEventListener('wheel', onRootWheel, { passive: false });
-    scroller.addEventListener('touchstart', onTouchStart, { passive: false });
-    scroller.addEventListener('touchmove', onTouchMove, { passive: false });
-    scroller.addEventListener('touchend', onTouchEnd);
-    scroller.addEventListener('touchcancel', onTouchEnd);
-    scroller.addEventListener('wheel', onWheel, { passive: false });
+    root.addEventListener('gesturestart', blockGesture, { passive: false, capture: true });
+    root.addEventListener('gesturechange', blockGesture, { passive: false, capture: true });
+    root.addEventListener('touchmove', onRootTouchMove, { passive: false, capture: true });
+    root.addEventListener('wheel', onRootWheel, { passive: false, capture: true });
+    scroller.addEventListener('touchstart', onTouchStart, { passive: false, capture: true });
+    scroller.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+    scroller.addEventListener('touchend', onTouchEnd, { capture: true });
+    scroller.addEventListener('touchcancel', onTouchEnd, { capture: true });
+    scroller.addEventListener('wheel', onWheel, { passive: false, capture: true });
     return () => {
-      root.removeEventListener('gesturestart', blockGesture);
-      root.removeEventListener('gesturechange', blockGesture);
-      root.removeEventListener('touchmove', onRootTouchMove);
-      root.removeEventListener('wheel', onRootWheel);
-      scroller.removeEventListener('touchstart', onTouchStart);
-      scroller.removeEventListener('touchmove', onTouchMove);
-      scroller.removeEventListener('touchend', onTouchEnd);
-      scroller.removeEventListener('touchcancel', onTouchEnd);
-      scroller.removeEventListener('wheel', onWheel);
+      root.removeEventListener('gesturestart', blockGesture, true);
+      root.removeEventListener('gesturechange', blockGesture, true);
+      root.removeEventListener('touchmove', onRootTouchMove, true);
+      root.removeEventListener('wheel', onRootWheel, true);
+      scroller.removeEventListener('touchstart', onTouchStart, true);
+      scroller.removeEventListener('touchmove', onTouchMove, true);
+      scroller.removeEventListener('touchend', onTouchEnd, true);
+      scroller.removeEventListener('touchcancel', onTouchEnd, true);
+      scroller.removeEventListener('wheel', onWheel, true);
     };
   }, []);
+
+  // Reset horizontal offset whenever switching between Print layout and Reading view
+  useEffect(() => {
+    if (canvasRef.current) {
+      canvasRef.current.scrollLeft = 0;
+    }
+  }, [viewMode]);
 
   // Save handler wired cleanly to parent App.tsx
   const persistNow = useCallback(
@@ -1287,7 +1294,7 @@ export function DocumentEditor({
   ];
 
   return (
-    <div ref={editorRootRef} className="flex flex-col h-full bg-[#E6EBF1] touch-manipulation">
+    <div ref={editorRootRef} className="flex flex-col h-full bg-[#E6EBF1] doc-no-native-zoom">
       {/* Hidden device image picker */}
       <input
         ref={imageInputRef}
@@ -2710,7 +2717,7 @@ export function DocumentEditor({
           const nextPage = Math.max(1, Math.min(pageCount, Math.floor(focusY / stride) + 1));
           setCurrentPage((prev) => (prev === nextPage ? prev : nextPage));
         }}
-        className={`flex-1 overflow-y-auto thin-scroll overscroll-contain touch-pan-x touch-pan-y ${
+        className={`flex-1 overflow-y-auto thin-scroll overscroll-contain doc-no-native-zoom ${
           viewMode === 'print'
             ? 'overflow-x-auto px-2 sm:px-6 py-4 sm:py-7 pb-12'
             : 'overflow-x-hidden bg-white doc-reading-surface px-4 sm:px-8 py-5 pb-12'
@@ -2799,7 +2806,7 @@ export function DocumentEditor({
       </div>
 
       {/* Slim bottom status bar with page zoom & Google Docs-style Print layout toggle */}
-      <footer className="bg-white border-t border-slate-200 px-2.5 sm:px-4 h-10 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print touch-manipulation">
+      <footer className="bg-white border-t border-slate-200 px-2.5 sm:px-4 h-10 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print doc-no-native-zoom">
         <div className="flex items-center gap-1.5 sm:gap-2 tabular-nums whitespace-nowrap shrink-0">
           {viewMode === 'print' ? (
             <span className="font-medium text-slate-700">

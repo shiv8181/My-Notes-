@@ -23,8 +23,12 @@
     color: #172133;
     background-color: #F6F8FB;
     min-height: 100%;
-    touch-action: manipulation;
+    touch-action: pan-x pan-y;
     overscroll-behavior: none;
+  }
+
+  .doc-no-native-zoom {
+    touch-action: pan-x pan-y;
   }
 
   button:not(:disabled),

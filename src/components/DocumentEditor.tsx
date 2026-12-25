@@ -5,7 +5,6 @@ import {
   Color,
   FontFamily,
   FontSize,
-  LineHeight,
   TextStyle,
 } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
@@ -92,6 +91,7 @@ import {
   PageBreak,
   PaginationDecorations,
   ParagraphIndent,
+  ParagraphLineHeight,
   isSafeImageSrc,
   normalizeLegacyHtmlForEditor,
   paginationPluginKey,
@@ -202,6 +202,7 @@ const HIGHLIGHT_COLORS = [
 const LINE_SPACINGS = [
   { label: 'Single (1.0)', value: '1.0' },
   { label: 'Compact (1.15)', value: '1.15' },
+  { label: 'Balanced (1.3)', value: '1.3' },
   { label: 'Normal (1.5)', value: '1.5' },
   { label: 'Book (1.72)', value: '1.72' },
   { label: 'Double (2.0)', value: '2.0' },
@@ -219,7 +220,7 @@ const ZOOM_OPTIONS: { label: string; value: ZoomOption }[] = [
 
 const A4_WIDTH_PX = 794; // 210mm at 96dpi
 const A4_RATIO = 297 / 210;
-const PAGE_GAP_PX = 22;
+const PAGE_GAP_PX = 28;
 
 function getFontLabel(value: string): string {
   const cleaned = (value || '').split(',')[0].replace(/['"]/g, '').trim();
@@ -377,20 +378,21 @@ export function DocumentEditor({
   const latestHtmlRef = useRef<string>(documentItem.contentHtml || '<p></p>');
   const isDirtyRef = useRef(false);
 
-  // Compute responsive A4 dimensions supporting Portrait (210×297) and Landscape (297×210)
+  // True A4 page geometry (794×1123 portrait or 1123×794 landscape) scaled visually
+  // to fit narrow phones & tablets just like Google Docs / Word Print Layout.
   const baseSheetWidth = orientation === 'landscape' ? Math.round(A4_WIDTH_PX * A4_RATIO) : A4_WIDTH_PX;
   const sheetAspect = orientation === 'landscape' ? 1 / A4_RATIO : A4_RATIO;
-  const pageWidth = useMemo(() => {
-    const avail = Math.max(280, containerWidth - (containerWidth < 640 ? 20 : 48));
-    if (zoom === 'fit') return Math.min(baseSheetWidth, avail);
-    return Math.round((baseSheetWidth * zoom) / 100);
-  }, [containerWidth, zoom, baseSheetWidth]);
-
+  const pageWidth = baseSheetWidth;
   const pageHeight = Math.round(pageWidth * sheetAspect);
   const stride = pageHeight + PAGE_GAP_PX;
   const effTB = Math.min(pageMargins.topBottomPx, Math.round(pageHeight * 0.14));
   const effLR = Math.min(pageMargins.leftRightPx, Math.round(pageWidth * 0.14));
   const stackHeight = pageCount * pageHeight + (pageCount - 1) * PAGE_GAP_PX;
+  const viewScale = useMemo(() => {
+    const avail = Math.max(240, containerWidth - (containerWidth < 640 ? 16 : 48));
+    if (zoom === 'fit') return Math.min(1, avail / baseSheetWidth);
+    return zoom / 100;
+  }, [containerWidth, zoom, baseSheetWidth]);
 
   const flashToast = useCallback((message: string) => {
     setToast(message);
@@ -428,7 +430,6 @@ export function DocumentEditor({
       Color,
       FontFamily,
       FontSize,
-      LineHeight.configure({ types: ['paragraph', 'heading'] }),
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({ types: ['heading', 'paragraph', 'blockquote'] }),
       Subscript,
@@ -440,6 +441,7 @@ export function DocumentEditor({
       Image.configure({ allowBase64: true, inline: false }),
       ListStyles,
       ParagraphIndent,
+      ParagraphLineHeight,
       PageBreak,
       PaginationDecorations,
     ],
@@ -540,7 +542,10 @@ export function DocumentEditor({
     // its true unshifted natural position with zero cumulative margin-collapse drift.
     editorDom.classList.add('pm-measuring');
     try {
-      const editorTop = editorDom.getBoundingClientRect().top;
+      const editorRect = editorDom.getBoundingClientRect();
+      const rawScale = editorDom.offsetWidth > 0 ? editorRect.width / editorDom.offsetWidth : 1;
+      const domScale = rawScale > 0.05 ? rawScale : 1;
+      const editorTop = editorRect.top;
       const doc = editor.state.doc;
       let childIdx = 0;
       let pendingBreakTargetY: number | null = null;
@@ -557,9 +562,9 @@ export function DocumentEditor({
         const cs = window.getComputedStyle(domNode);
         const currMT = parseFloat(cs.marginTop) || 0;
         const currMB = parseFloat(cs.marginBottom) || 0;
-        const naturalTop = rect.top - editorTop;
-        const naturalBottom = rect.bottom - editorTop;
-        const naturalHeight = Math.max(0, rect.height);
+        const naturalTop = (rect.top - editorTop) / domScale;
+        const naturalBottom = (rect.bottom - editorTop) / domScale;
+        const naturalHeight = Math.max(0, rect.height / domScale);
         const shiftedTop = naturalTop + cumulativeShift;
 
         const isExplicitBreak = node.type.name === 'pageBreak';
@@ -616,8 +621,8 @@ export function DocumentEditor({
               const liCs = window.getComputedStyle(liDom);
               const currLiMT = parseFloat(liCs.marginTop) || 0;
               const currLiMB = parseFloat(liCs.marginBottom) || 0;
-              const liShiftedTop = liRect.top - editorTop + cumulativeShift;
-              const liHeight = Math.max(0, liRect.height);
+              const liShiftedTop = (liRect.top - editorTop) / domScale + cumulativeShift;
+              const liHeight = Math.max(0, liRect.height / domScale);
               const liPage = Math.max(0, Math.floor(liShiftedTop / stride));
               const liYOnPage = liShiftedTop - liPage * stride;
               const liBottomOnPage = liYOnPage + liHeight;
@@ -877,7 +882,8 @@ export function DocumentEditor({
   const activeLineHeight =
     (editor?.getAttributes('paragraph')?.lineHeight as string | undefined) ||
     (editor?.getAttributes('heading')?.lineHeight as string | undefined) ||
-    '1.72';
+    (editor?.getAttributes('blockquote')?.lineHeight as string | undefined) ||
+    '1.3';
   const activeTextColor = (textStyleAttrs.color as string | undefined) || '#1E293B';
   const inTable = Boolean(editor?.isActive('table'));
 
@@ -2519,62 +2525,79 @@ export function DocumentEditor({
         onScroll={(e) => {
           if (viewMode !== 'print') return;
           const scroller = e.currentTarget;
-          const focusY = scroller.scrollTop + scroller.clientHeight * 0.35;
+          const focusY = (scroller.scrollTop + scroller.clientHeight * 0.35) / Math.max(0.1, viewScale);
           const nextPage = Math.max(1, Math.min(pageCount, Math.floor(focusY / stride) + 1));
           setCurrentPage((prev) => (prev === nextPage ? prev : nextPage));
         }}
         className={`flex-1 overflow-y-auto thin-scroll ${
           viewMode === 'print'
-            ? 'overflow-x-auto px-2.5 sm:px-6 py-5 sm:py-7 pb-12'
+            ? 'overflow-x-auto px-2 sm:px-6 py-4 sm:py-7 pb-12'
             : 'overflow-x-hidden bg-white doc-reading-surface px-4 sm:px-8 py-5 pb-12'
         }`}
       >
         {viewMode === 'print' ? (
           <div
-            className="relative mx-auto print-paper"
-            style={{ width: `${pageWidth}px`, minHeight: `${stackHeight}px` }}
+            className="relative mx-auto shrink-0 print-paper-frame"
+            style={{
+              width: `${Math.round(pageWidth * viewScale)}px`,
+              height: `${Math.round(stackHeight * viewScale)}px`,
+            }}
           >
-            {/* Separate white A4 page sheets with subtle desk gap */}
-            <div aria-hidden="true" className="pointer-events-none select-none flex flex-col">
-              {Array.from({ length: pageCount }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="relative bg-white doc-page-sheet border border-slate-300/80 shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
-                  style={{
-                    width: `${pageWidth}px`,
-                    height: `${pageHeight}px`,
-                    marginBottom: idx < pageCount - 1 ? `${PAGE_GAP_PX}px` : '0px',
-                  }}
-                >
-                  <span
-                    className="absolute right-1.5 flex items-center text-[10px] font-medium text-slate-500 tabular-nums no-print"
-                    style={{ top: `100%`, height: `${PAGE_GAP_PX}px` }}
-                  >
-                    Page {idx + 1}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            {/* TipTap ProseMirror blank writing surface directly over A4 pages */}
             <div
-              className={`absolute inset-0 z-10 cursor-text ${
-                columns === 2 ? 'doc-editor-cols-2' : 'doc-editor-paged'
-              }`}
+              className="relative print-paper"
               style={{
-                paddingTop: `${effTB}px`,
-                paddingBottom: `${effTB}px`,
-                paddingLeft: `${effLR}px`,
-                paddingRight: `${effLR}px`,
-                fontFamily: `"${baseFontFamily}", Georgia, serif`,
-                fontSize: `${baseFontSize}px`,
+                width: `${pageWidth}px`,
                 minHeight: `${stackHeight}px`,
-              }}
-              onClick={(e) => {
-                if (e.target === e.currentTarget && editor) editor.commands.focus('end');
+                transform: viewScale !== 1 ? `scale(${viewScale})` : undefined,
+                transformOrigin: 'top left',
               }}
             >
-              <EditorContent editor={editor} />
+              {/* Separate white A4 page sheets with subtle desk gap */}
+              <div aria-hidden="true" className="pointer-events-none select-none flex flex-col">
+                {Array.from({ length: pageCount }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="relative bg-white doc-page-sheet border border-slate-300/80 shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
+                    style={{
+                      width: `${pageWidth}px`,
+                      height: `${pageHeight}px`,
+                      marginBottom: idx < pageCount - 1 ? `${PAGE_GAP_PX}px` : '0px',
+                    }}
+                  >
+                    <span
+                      className="absolute right-2 flex items-center font-medium text-slate-500 tabular-nums no-print"
+                      style={{
+                        top: `100%`,
+                        height: `${PAGE_GAP_PX}px`,
+                        fontSize: `${Math.min(18, Math.round(11 / Math.max(0.45, viewScale)))}px`,
+                      }}
+                    >
+                      Page {idx + 1}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* TipTap ProseMirror blank writing surface directly over A4 pages */}
+              <div
+                className={`absolute inset-0 z-10 cursor-text ${
+                  columns === 2 ? 'doc-editor-cols-2' : 'doc-editor-paged'
+                }`}
+                style={{
+                  paddingTop: `${effTB}px`,
+                  paddingBottom: `${effTB}px`,
+                  paddingLeft: `${effLR}px`,
+                  paddingRight: `${effLR}px`,
+                  fontFamily: `"${baseFontFamily}", Georgia, serif`,
+                  fontSize: `${baseFontSize}px`,
+                  minHeight: `${stackHeight}px`,
+                }}
+                onClick={(e) => {
+                  if (e.target === e.currentTarget && editor) editor.commands.focus('end');
+                }}
+              >
+                <EditorContent editor={editor} />
+              </div>
             </div>
           </div>
         ) : (

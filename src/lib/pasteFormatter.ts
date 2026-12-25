@@ -679,8 +679,8 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
       keptStyles.push(`text-align: ${rawAlign}`);
     }
 
-    // Line height on paragraphs/headings
-    if ((tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3') && style.lineHeight) {
+    // Line height on paragraphs/headings/blockquotes
+    if ((tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'blockquote') && style.lineHeight) {
       const lh = style.lineHeight.trim().toLowerCase();
       if (/^[\d.]+$/.test(lh)) {
         const num = parseFloat(lh);

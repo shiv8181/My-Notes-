@@ -15,6 +15,10 @@ declare module '@tiptap/core' {
       setBulletListStyle: (listStyleType: string) => ReturnType;
       setOrderedListStyle: (listStyleType: string) => ReturnType;
     };
+    paragraphLineHeight: {
+      setLineHeight: (lineHeight: string) => ReturnType;
+      unsetLineHeight: () => ReturnType;
+    };
   }
 }
 
@@ -236,6 +240,91 @@ export const ParagraphIndent = Extension.create({
               const next = Math.max(0, current - INDENT_STEP_PX);
               if (next !== current) {
                 tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentPx: next });
+                changed = true;
+              }
+              return false;
+            }
+            return true;
+          });
+          if (changed && dispatch) dispatch(tr);
+          return changed;
+        },
+    };
+  },
+});
+
+const LINE_HEIGHT_BLOCKS = ['paragraph', 'heading', 'blockquote'];
+
+/**
+ * Block-level line spacing extension for paragraphs, headings, and blockquotes.
+ * Unlike `@tiptap/extension-text-style`'s inline LineHeight mark (which writes
+ * `<span style="line-height">` and cannot shrink below the block strut), this
+ * writes `style="line-height: ..."` directly on the block element so spacing
+ * changes apply immediately to the active paragraph(s) with or without selection.
+ */
+export const ParagraphLineHeight = Extension.create({
+  name: 'paragraphLineHeight',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: LINE_HEIGHT_BLOCKS,
+        attributes: {
+          lineHeight: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = (element.style?.lineHeight || '').trim();
+              if (!raw || raw === 'normal' || raw === 'inherit') return null;
+              const num = parseFloat(raw);
+              if (!Number.isFinite(num) || num < 0.8 || num > 4) return null;
+              return String(raw);
+            },
+            renderHTML: (attributes) => {
+              const val = attributes.lineHeight as string | null;
+              if (!val) return {};
+              const num = parseFloat(val);
+              if (!Number.isFinite(num) || num < 0.8 || num > 4) return {};
+              return { style: `line-height: ${val}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      setLineHeight:
+        (lineHeight: string) =>
+        ({ state, tr, dispatch }) => {
+          const clean = String(lineHeight || '').trim();
+          const num = parseFloat(clean);
+          if (!Number.isFinite(num) || num < 0.8 || num > 4) return false;
+          const { from, to } = state.selection;
+          let changed = false;
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (LINE_HEIGHT_BLOCKS.includes(node.type.name)) {
+              if (node.attrs.lineHeight !== clean) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, lineHeight: clean });
+                changed = true;
+              }
+              return false;
+            }
+            return true;
+          });
+          if (changed && dispatch) dispatch(tr);
+          return true;
+        },
+
+      unsetLineHeight:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { from, to } = state.selection;
+          let changed = false;
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (LINE_HEIGHT_BLOCKS.includes(node.type.name)) {
+              if (node.attrs.lineHeight !== null) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, lineHeight: null });
                 changed = true;
               }
               return false;

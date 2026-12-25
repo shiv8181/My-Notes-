@@ -111,9 +111,15 @@ type ZoomOption = 'fit' | number;
 
 const MIN_ZOOM_PCT = 40;
 const MAX_ZOOM_PCT = 250;
+const MIN_READING_ZOOM_PCT = 60;
+const MAX_READING_ZOOM_PCT = 220;
 
 function clampZoomPct(val: number): number {
   return Math.max(MIN_ZOOM_PCT, Math.min(MAX_ZOOM_PCT, Math.round(val)));
+}
+
+function clampReadingZoomPct(val: number): number {
+  return Math.max(MIN_READING_ZOOM_PCT, Math.min(MAX_READING_ZOOM_PCT, Math.round(val)));
 }
 
 type PopoverKind =
@@ -349,6 +355,7 @@ export function DocumentEditor({
   const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('print');
   const [zoom, setZoom] = useState<ZoomOption>('fit');
+  const [readingZoom, setReadingZoom] = useState<number>(100);
   const [orientation, setOrientation] = useState<PageOrientation>(initialLayout.orientation);
   const [columns, setColumns] = useState<PageColumns>(initialLayout.columns);
 
@@ -403,14 +410,30 @@ export function DocumentEditor({
   }, [containerWidth, zoom, baseSheetWidth]);
   const zoomPct = Math.round(viewScale * 100);
   const viewScaleRef = useRef(viewScale);
+  const readingZoomRef = useRef(readingZoom);
+  const viewModeRef = useRef(viewMode);
+  const editorRootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     viewScaleRef.current = viewScale;
   }, [viewScale]);
+  useEffect(() => {
+    readingZoomRef.current = readingZoom;
+  }, [readingZoom]);
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+
+  const activeZoomPct = viewMode === 'print' ? zoomPct : readingZoom;
+  const activeMinZoom = viewMode === 'print' ? MIN_ZOOM_PCT : MIN_READING_ZOOM_PCT;
+  const activeMaxZoom = viewMode === 'print' ? MAX_ZOOM_PCT : MAX_READING_ZOOM_PCT;
 
   const stepZoom = useCallback(
     (delta: number) => {
-      const nextPct = clampZoomPct(Math.round(viewScaleRef.current * 100) + delta);
-      setZoom(nextPct);
+      if (viewModeRef.current === 'print') {
+        setZoom(clampZoomPct(Math.round(viewScaleRef.current * 100) + delta));
+      } else {
+        setReadingZoom(clampReadingZoomPct(readingZoomRef.current + delta));
+      }
     },
     [],
   );
@@ -769,14 +792,16 @@ export function DocumentEditor({
     return () => window.removeEventListener('resize', updateWidth);
   }, []);
 
-  // Pinch-to-zoom (touch) & Ctrl/Cmd+scroll zoom (desktop) for Print Layout A4 pages
+  // Keep header/ribbon/footer completely fixed against accidental two-finger browser zoom,
+  // and handle pinch-to-zoom / Ctrl+wheel zoom strictly on the page canvas in BOTH views.
   useEffect(() => {
-    if (viewMode !== 'print') return;
+    const root = editorRootRef.current;
     const scroller = canvasRef.current;
-    if (!scroller) return;
+    if (!root || !scroller) return;
 
     let pinchStartDist = 0;
     let pinchStartScale = 1;
+    let pinchStartReadingPct = 100;
     let pinchAnchorX = 0;
     let pinchAnchorY = 0;
     let pinchFocalContentX = 0;
@@ -785,15 +810,32 @@ export function DocumentEditor({
     const getTouchDist = (t1: Touch, t2: Touch) =>
       Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
+    // Block Safari/WebView gesture zoom on the entire editor shell
+    const blockGesture = (e: Event) => e.preventDefault();
+
+    // Prevent two-finger pinch or Ctrl+wheel from zooming the ribbon/header/footer
+    const onRootTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2 && !scroller.contains(e.target as Node)) {
+        e.preventDefault();
+      }
+    };
+    const onRootWheel = (e: WheelEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !scroller.contains(e.target as Node)) {
+        e.preventDefault();
+      }
+    };
+
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return;
       const dist = getTouchDist(e.touches[0], e.touches[1]);
       if (dist < 10) return;
+      e.preventDefault();
       const rect = scroller.getBoundingClientRect();
       const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
       const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
       pinchStartDist = dist;
       pinchStartScale = viewScaleRef.current;
+      pinchStartReadingPct = readingZoomRef.current;
       pinchAnchorX = midX;
       pinchAnchorY = midY;
       pinchFocalContentX = (scroller.scrollLeft + midX) / Math.max(0.1, pinchStartScale);
@@ -801,16 +843,23 @@ export function DocumentEditor({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length !== 2 || pinchStartDist < 10) return;
+      if (e.touches.length !== 2) return;
       e.preventDefault();
+      if (pinchStartDist < 10) return;
       const dist = getTouchDist(e.touches[0], e.touches[1]);
-      const nextPct = clampZoomPct((pinchStartScale * (dist / pinchStartDist)) * 100);
-      const nextScale = nextPct / 100;
-      setZoom(nextPct);
-      window.requestAnimationFrame(() => {
-        scroller.scrollLeft = Math.max(0, pinchFocalContentX * nextScale - pinchAnchorX);
-        scroller.scrollTop = Math.max(0, pinchFocalContentY * nextScale - pinchAnchorY);
-      });
+      const ratio = dist / pinchStartDist;
+
+      if (viewModeRef.current === 'print') {
+        const nextPct = clampZoomPct(pinchStartScale * ratio * 100);
+        const nextScale = nextPct / 100;
+        setZoom(nextPct);
+        window.requestAnimationFrame(() => {
+          scroller.scrollLeft = Math.max(0, pinchFocalContentX * nextScale - pinchAnchorX);
+          scroller.scrollTop = Math.max(0, pinchFocalContentY * nextScale - pinchAnchorY);
+        });
+      } else {
+        setReadingZoom(clampReadingZoomPct(pinchStartReadingPct * ratio));
+      }
     };
 
     const onTouchEnd = () => {
@@ -821,22 +870,34 @@ export function DocumentEditor({
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const delta = e.deltaY < 0 ? 10 : -10;
-      setZoom(clampZoomPct(Math.round(viewScaleRef.current * 100) + delta));
+      if (viewModeRef.current === 'print') {
+        setZoom(clampZoomPct(Math.round(viewScaleRef.current * 100) + delta));
+      } else {
+        setReadingZoom(clampReadingZoomPct(readingZoomRef.current + delta));
+      }
     };
 
-    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+    root.addEventListener('gesturestart', blockGesture, { passive: false });
+    root.addEventListener('gesturechange', blockGesture, { passive: false });
+    root.addEventListener('touchmove', onRootTouchMove, { passive: false });
+    root.addEventListener('wheel', onRootWheel, { passive: false });
+    scroller.addEventListener('touchstart', onTouchStart, { passive: false });
     scroller.addEventListener('touchmove', onTouchMove, { passive: false });
     scroller.addEventListener('touchend', onTouchEnd);
     scroller.addEventListener('touchcancel', onTouchEnd);
     scroller.addEventListener('wheel', onWheel, { passive: false });
     return () => {
+      root.removeEventListener('gesturestart', blockGesture);
+      root.removeEventListener('gesturechange', blockGesture);
+      root.removeEventListener('touchmove', onRootTouchMove);
+      root.removeEventListener('wheel', onRootWheel);
       scroller.removeEventListener('touchstart', onTouchStart);
       scroller.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('touchend', onTouchEnd);
       scroller.removeEventListener('touchcancel', onTouchEnd);
       scroller.removeEventListener('wheel', onWheel);
     };
-  }, [viewMode]);
+  }, []);
 
   // Save handler wired cleanly to parent App.tsx
   const persistNow = useCallback(
@@ -1226,7 +1287,7 @@ export function DocumentEditor({
   ];
 
   return (
-    <div className="flex flex-col h-full bg-[#E6EBF1]">
+    <div ref={editorRootRef} className="flex flex-col h-full bg-[#E6EBF1] touch-manipulation">
       {/* Hidden device image picker */}
       <input
         ref={imageInputRef}
@@ -2371,17 +2432,17 @@ export function DocumentEditor({
                 <button
                   type="button"
                   onClick={() => stepZoom(-15)}
-                  disabled={zoomPct <= MIN_ZOOM_PCT}
+                  disabled={activeZoomPct <= activeMinZoom}
                   aria-label="Zoom out"
                   className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white disabled:opacity-35"
                 >
                   <Minus className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-xs font-semibold text-[#131C2B] tabular-nums">{zoomPct}%</span>
+                <span className="text-xs font-semibold text-[#131C2B] tabular-nums">{activeZoomPct}%</span>
                 <button
                   type="button"
                   onClick={() => stepZoom(15)}
-                  disabled={zoomPct >= MAX_ZOOM_PCT}
+                  disabled={activeZoomPct >= activeMaxZoom}
                   aria-label="Zoom in"
                   className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white disabled:opacity-35"
                 >
@@ -2389,14 +2450,21 @@ export function DocumentEditor({
                 </button>
               </div>
               <div className="space-y-0.5">
-                {ZOOM_OPTIONS.map((z) => {
-                  const selected = zoom === z.value;
+                {ZOOM_OPTIONS.filter((z) => viewMode === 'print' || typeof z.value === 'number').map((z) => {
+                  const selected =
+                    viewMode === 'print'
+                      ? zoom === z.value
+                      : typeof z.value === 'number' && readingZoom === z.value;
                   return (
                     <button
                       key={String(z.value)}
                       type="button"
                       onClick={() => {
-                        setZoom(z.value);
+                        if (viewMode === 'print') {
+                          setZoom(z.value);
+                        } else if (typeof z.value === 'number') {
+                          setReadingZoom(clampReadingZoomPct(z.value));
+                        }
                         setActivePopover(null);
                       }}
                       className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs tabular-nums transition-colors ${
@@ -2642,7 +2710,7 @@ export function DocumentEditor({
           const nextPage = Math.max(1, Math.min(pageCount, Math.floor(focusY / stride) + 1));
           setCurrentPage((prev) => (prev === nextPage ? prev : nextPage));
         }}
-        className={`flex-1 overflow-y-auto thin-scroll ${
+        className={`flex-1 overflow-y-auto thin-scroll overscroll-contain touch-pan-x touch-pan-y ${
           viewMode === 'print'
             ? 'overflow-x-auto px-2 sm:px-6 py-4 sm:py-7 pb-12'
             : 'overflow-x-hidden bg-white doc-reading-surface px-4 sm:px-8 py-5 pb-12'
@@ -2714,12 +2782,12 @@ export function DocumentEditor({
             </div>
           </div>
         ) : (
-          /* Mobile / Reading View — comfortable edge-to-edge reflowed sheet */
+          /* Mobile / Reading View — comfortable edge-to-edge reflowed sheet scaled by readingZoom */
           <div
             className={`mx-auto max-w-[740px] min-h-full ${columns === 2 ? 'doc-editor-cols-2' : ''}`}
             style={{
               fontFamily: `"${baseFontFamily}", Georgia, serif`,
-              fontSize: `${Math.max(15, baseFontSize)}px`,
+              fontSize: `${Math.max(10, Math.round(Math.max(15, baseFontSize) * (readingZoom / 100)))}px`,
             }}
             onClick={(e) => {
               if (e.target === e.currentTarget && editor) editor.commands.focus('end');
@@ -2731,7 +2799,7 @@ export function DocumentEditor({
       </div>
 
       {/* Slim bottom status bar with page zoom & Google Docs-style Print layout toggle */}
-      <footer className="bg-white border-t border-slate-200 px-2.5 sm:px-4 h-10 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print">
+      <footer className="bg-white border-t border-slate-200 px-2.5 sm:px-4 h-10 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print touch-manipulation">
         <div className="flex items-center gap-1.5 sm:gap-2 tabular-nums whitespace-nowrap shrink-0">
           {viewMode === 'print' ? (
             <span className="font-medium text-slate-700">
@@ -2747,38 +2815,42 @@ export function DocumentEditor({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          {viewMode === 'print' && (
-            <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => stepZoom(-15)}
-                disabled={zoomPct <= MIN_ZOOM_PCT}
-                aria-label="Zoom out"
-                title="Zoom out"
-                className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom((prev) => (prev === 'fit' ? 100 : 'fit'))}
-                title="Tap to toggle Fit Page / 100%"
-                className="min-w-[38px] h-6 px-1 rounded text-[11px] font-semibold text-slate-700 hover:bg-white tabular-nums"
-              >
-                {zoomPct}%
-              </button>
-              <button
-                type="button"
-                onClick={() => stepZoom(15)}
-                disabled={zoomPct >= MAX_ZOOM_PCT}
-                aria-label="Zoom in"
-                title="Zoom in"
-                className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => stepZoom(-15)}
+              disabled={activeZoomPct <= activeMinZoom}
+              aria-label="Zoom out"
+              title="Zoom out"
+              className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (viewMode === 'print') {
+                  setZoom((prev) => (prev === 'fit' ? 100 : 'fit'));
+                } else {
+                  setReadingZoom(100);
+                }
+              }}
+              title={viewMode === 'print' ? 'Tap to toggle Fit Page / 100%' : 'Tap to reset zoom to 100%'}
+              className="min-w-[38px] h-6 px-1 rounded text-[11px] font-semibold text-slate-700 hover:bg-white tabular-nums"
+            >
+              {activeZoomPct}%
+            </button>
+            <button
+              type="button"
+              onClick={() => stepZoom(15)}
+              disabled={activeZoomPct >= activeMaxZoom}
+              aria-label="Zoom in"
+              title="Zoom in"
+              className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
 
           {/* Google Docs-style Print layout toggle switch */}
           <button

@@ -191,6 +191,7 @@ jobs:
           import android.graphics.Color;
           import android.os.Bundle;
           import android.view.View;
+          import android.webkit.WebSettings;
           import androidx.core.graphics.Insets;
           import androidx.core.view.ViewCompat;
           import androidx.core.view.WindowInsetsCompat;
@@ -201,6 +202,13 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(DynamicThemePlugin.class);
                   super.onCreate(savedInstanceState);
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebSettings settings = getBridge().getWebView().getSettings();
+                      settings.setSupportZoom(false);
+                      settings.setBuiltInZoomControls(false);
+                      settings.setDisplayZoomControls(false);
+                  }
 
                   View content = findViewById(android.R.id.content);
                   if (content != null) {

@@ -23,6 +23,8 @@
     color: #172133;
     background-color: #F6F8FB;
     min-height: 100%;
+    touch-action: manipulation;
+    overscroll-behavior: none;
   }
 
   button:not(:disabled),

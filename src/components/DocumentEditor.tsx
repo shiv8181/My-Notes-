@@ -107,7 +107,14 @@ import {
 
 type RibbonTab = 'home' | 'insert' | 'layout' | 'review' | 'table';
 type ViewMode = 'print' | 'reading';
-type ZoomOption = 'fit' | 75 | 90 | 100 | 115 | 125;
+type ZoomOption = 'fit' | number;
+
+const MIN_ZOOM_PCT = 40;
+const MAX_ZOOM_PCT = 250;
+
+function clampZoomPct(val: number): number {
+  return Math.max(MIN_ZOOM_PCT, Math.min(MAX_ZOOM_PCT, Math.round(val)));
+}
 
 type PopoverKind =
   | 'export'
@@ -211,11 +218,12 @@ const LINE_SPACINGS = [
 
 const ZOOM_OPTIONS: { label: string; value: ZoomOption }[] = [
   { label: 'Fit page', value: 'fit' },
+  { label: '50%', value: 50 },
   { label: '75%', value: 75 },
-  { label: '90%', value: 90 },
   { label: '100%', value: 100 },
-  { label: '115%', value: 115 },
   { label: '125%', value: 125 },
+  { label: '150%', value: 150 },
+  { label: '200%', value: 200 },
 ];
 
 const A4_WIDTH_PX = 794; // 210mm at 96dpi
@@ -391,8 +399,21 @@ export function DocumentEditor({
   const viewScale = useMemo(() => {
     const avail = Math.max(240, containerWidth - (containerWidth < 640 ? 16 : 48));
     if (zoom === 'fit') return Math.min(1, avail / baseSheetWidth);
-    return zoom / 100;
+    return clampZoomPct(zoom) / 100;
   }, [containerWidth, zoom, baseSheetWidth]);
+  const zoomPct = Math.round(viewScale * 100);
+  const viewScaleRef = useRef(viewScale);
+  useEffect(() => {
+    viewScaleRef.current = viewScale;
+  }, [viewScale]);
+
+  const stepZoom = useCallback(
+    (delta: number) => {
+      const nextPct = clampZoomPct(Math.round(viewScaleRef.current * 100) + delta);
+      setZoom(nextPct);
+    },
+    [],
+  );
 
   const flashToast = useCallback((message: string) => {
     setToast(message);
@@ -747,6 +768,75 @@ export function DocumentEditor({
     window.addEventListener('resize', updateWidth);
     return () => window.removeEventListener('resize', updateWidth);
   }, []);
+
+  // Pinch-to-zoom (touch) & Ctrl/Cmd+scroll zoom (desktop) for Print Layout A4 pages
+  useEffect(() => {
+    if (viewMode !== 'print') return;
+    const scroller = canvasRef.current;
+    if (!scroller) return;
+
+    let pinchStartDist = 0;
+    let pinchStartScale = 1;
+    let pinchAnchorX = 0;
+    let pinchAnchorY = 0;
+    let pinchFocalContentX = 0;
+    let pinchFocalContentY = 0;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      if (dist < 10) return;
+      const rect = scroller.getBoundingClientRect();
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      pinchStartDist = dist;
+      pinchStartScale = viewScaleRef.current;
+      pinchAnchorX = midX;
+      pinchAnchorY = midY;
+      pinchFocalContentX = (scroller.scrollLeft + midX) / Math.max(0.1, pinchStartScale);
+      pinchFocalContentY = (scroller.scrollTop + midY) / Math.max(0.1, pinchStartScale);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinchStartDist < 10) return;
+      e.preventDefault();
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      const nextPct = clampZoomPct((pinchStartScale * (dist / pinchStartDist)) * 100);
+      const nextScale = nextPct / 100;
+      setZoom(nextPct);
+      window.requestAnimationFrame(() => {
+        scroller.scrollLeft = Math.max(0, pinchFocalContentX * nextScale - pinchAnchorX);
+        scroller.scrollTop = Math.max(0, pinchFocalContentY * nextScale - pinchAnchorY);
+      });
+    };
+
+    const onTouchEnd = () => {
+      pinchStartDist = 0;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 10 : -10;
+      setZoom(clampZoomPct(Math.round(viewScaleRef.current * 100) + delta));
+    };
+
+    scroller.addEventListener('touchstart', onTouchStart, { passive: true });
+    scroller.addEventListener('touchmove', onTouchMove, { passive: false });
+    scroller.addEventListener('touchend', onTouchEnd);
+    scroller.addEventListener('touchcancel', onTouchEnd);
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('touchmove', onTouchMove);
+      scroller.removeEventListener('touchend', onTouchEnd);
+      scroller.removeEventListener('touchcancel', onTouchEnd);
+      scroller.removeEventListener('wheel', onWheel);
+    };
+  }, [viewMode]);
 
   // Save handler wired cleanly to parent App.tsx
   const persistNow = useCallback(
@@ -2276,28 +2366,51 @@ export function DocumentEditor({
           )}
 
           {activePopover.kind === 'zoom' && (
-            <div className="w-36 p-1.5 bg-white rounded-xl border border-slate-200 shadow-xl space-y-0.5">
-              {ZOOM_OPTIONS.map((z) => {
-                const selected = zoom === z.value;
-                return (
-                  <button
-                    key={String(z.value)}
-                    type="button"
-                    onClick={() => {
-                      setZoom(z.value);
-                      setActivePopover(null);
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs tabular-nums transition-colors ${
-                      selected
-                        ? 'bg-[#EEF2F7] text-[#131C2B] font-semibold'
-                        : 'text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span>{z.label}</span>
-                    {selected && <Check className="w-3.5 h-3.5 text-[#1A2538]" />}
-                  </button>
-                );
-              })}
+            <div className="w-40 p-1.5 bg-white rounded-xl border border-slate-200 shadow-xl space-y-1">
+              <div className="flex items-center justify-between gap-1 px-1 py-1 rounded-lg bg-slate-50 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => stepZoom(-15)}
+                  disabled={zoomPct <= MIN_ZOOM_PCT}
+                  aria-label="Zoom out"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white disabled:opacity-35"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-xs font-semibold text-[#131C2B] tabular-nums">{zoomPct}%</span>
+                <button
+                  type="button"
+                  onClick={() => stepZoom(15)}
+                  disabled={zoomPct >= MAX_ZOOM_PCT}
+                  aria-label="Zoom in"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white disabled:opacity-35"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="space-y-0.5">
+                {ZOOM_OPTIONS.map((z) => {
+                  const selected = zoom === z.value;
+                  return (
+                    <button
+                      key={String(z.value)}
+                      type="button"
+                      onClick={() => {
+                        setZoom(z.value);
+                        setActivePopover(null);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs tabular-nums transition-colors ${
+                        selected
+                          ? 'bg-[#EEF2F7] text-[#131C2B] font-semibold'
+                          : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{z.label}</span>
+                      {selected && <Check className="w-3.5 h-3.5 text-[#1A2538]" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -2617,47 +2730,80 @@ export function DocumentEditor({
         )}
       </div>
 
-      {/* Slim Word-style bottom status bar */}
-      <footer className="bg-white border-t border-slate-200 px-3 sm:px-4 h-8 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print">
-        <div className="flex items-center gap-2 tabular-nums whitespace-nowrap shrink-0">
+      {/* Slim bottom status bar with page zoom & Google Docs-style Print layout toggle */}
+      <footer className="bg-white border-t border-slate-200 px-2.5 sm:px-4 h-10 flex items-center justify-between gap-2 text-[11px] text-slate-500 shrink-0 pb-safe no-print">
+        <div className="flex items-center gap-1.5 sm:gap-2 tabular-nums whitespace-nowrap shrink-0">
           {viewMode === 'print' ? (
             <span className="font-medium text-slate-700">
               Page {currentPage} of {pageCount}
             </span>
           ) : (
-            <span className="font-medium text-slate-700">Mobile View</span>
+            <span className="font-medium text-slate-700">Reading</span>
           )}
-          <span className="text-slate-300">|</span>
-          <span>
+          <span className="hidden sm:inline text-slate-300">|</span>
+          <span className="hidden sm:inline">
             {wordCount} word{wordCount === 1 ? '' : 's'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="hidden sm:flex items-center gap-0.5 border border-slate-200 rounded-md p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('print')}
-              title="Print Layout"
-              aria-label="Switch to Print Layout"
-              className={`w-5 h-5 rounded flex items-center justify-center ${
-                viewMode === 'print' ? 'bg-slate-200 text-[#131C2B]' : 'text-slate-400 hover:text-slate-700'
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {viewMode === 'print' && (
+            <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => stepZoom(-15)}
+                disabled={zoomPct <= MIN_ZOOM_PCT}
+                aria-label="Zoom out"
+                title="Zoom out"
+                className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((prev) => (prev === 'fit' ? 100 : 'fit'))}
+                title="Tap to toggle Fit Page / 100%"
+                className="min-w-[38px] h-6 px-1 rounded text-[11px] font-semibold text-slate-700 hover:bg-white tabular-nums"
+              >
+                {zoomPct}%
+              </button>
+              <button
+                type="button"
+                onClick={() => stepZoom(15)}
+                disabled={zoomPct >= MAX_ZOOM_PCT}
+                aria-label="Zoom in"
+                title="Zoom in"
+                className="w-6 h-6 rounded flex items-center justify-center text-slate-600 hover:bg-white hover:text-[#131C2B] disabled:opacity-35"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Google Docs-style Print layout toggle switch */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={viewMode === 'print'}
+            aria-label="Print layout"
+            onClick={() => setViewMode((prev) => (prev === 'print' ? 'reading' : 'print'))}
+            className="flex items-center gap-2 shrink-0 select-none py-1"
+          >
+            <span className="text-[11px] sm:text-xs font-medium text-slate-700 whitespace-nowrap">
+              Print layout
+            </span>
+            <span
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                viewMode === 'print' ? 'bg-[#1D5FA7]' : 'bg-slate-300'
               }`}
             >
-              <FileText className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('reading')}
-              title="Mobile Reading View"
-              aria-label="Switch to Mobile Reading View"
-              className={`w-5 h-5 rounded flex items-center justify-center ${
-                viewMode === 'reading' ? 'bg-slate-200 text-[#131C2B]' : 'text-slate-400 hover:text-slate-700'
-              }`}
-            >
-              <Smartphone className="w-3 h-3" />
-            </button>
-          </div>
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                  viewMode === 'print' ? 'translate-x-[18px]' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
 
           <input
             type="text"
@@ -2672,7 +2818,7 @@ export function DocumentEditor({
             maxLength={LIMITS.DOC_TITLE_MAX}
             aria-label="Document file name"
             title="Rename file (does not print onto the page)"
-            className="min-w-0 max-w-[150px] sm:max-w-[260px] text-right text-[11px] text-slate-600 bg-transparent hover:underline focus:underline focus:text-[#131C2B] focus:outline-none truncate"
+            className="hidden md:block min-w-0 max-w-[200px] lg:max-w-[260px] text-right text-[11px] text-slate-600 bg-transparent hover:underline focus:underline focus:text-[#131C2B] focus:outline-none truncate"
           />
         </div>
       </footer>

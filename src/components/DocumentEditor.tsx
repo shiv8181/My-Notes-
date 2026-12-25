@@ -699,24 +699,29 @@ export function DocumentEditor({
     schedulePaginate();
   }, [pageWidth, pageMargins, viewMode, orientation, columns, baseFontFamily, baseFontSize, schedulePaginate]);
 
-  // Re-paginate once custom webfonts or pasted/embedded images finish loading
+  // Re-paginate once custom webfonts (initial OR newly picked mid-session) or images finish loading
   useEffect(() => {
     let cancelled = false;
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      document.fonts.ready.then(() => {
-        if (!cancelled) schedulePaginateRef.current();
-      });
+    const onFontsSettled = () => {
+      if (!cancelled) schedulePaginateRef.current();
+    };
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (fonts?.ready) {
+      fonts.ready.then(onFontsSettled);
     }
+    fonts?.addEventListener?.('loadingdone', onFontsSettled);
     const edDom = editor && !editor.isDestroyed ? (editor.view.dom as HTMLElement) : null;
     if (!edDom) {
       return () => {
         cancelled = true;
+        fonts?.removeEventListener?.('loadingdone', onFontsSettled);
       };
     }
     const onLoad = () => schedulePaginateRef.current();
     edDom.addEventListener('load', onLoad, true);
     return () => {
       cancelled = true;
+      fonts?.removeEventListener?.('loadingdone', onFontsSettled);
       edDom.removeEventListener('load', onLoad, true);
     };
   }, [editor]);
@@ -880,12 +885,15 @@ export function DocumentEditor({
   const applyFontFamily = (fontValue: string) => {
     if (!editor) return;
     editor.chain().focus().setFontFamily(`"${fontValue}", Georgia, serif`).run();
+    schedulePaginate();
+    window.setTimeout(() => schedulePaginateRef.current(), 120);
   };
 
   const applyFontSize = (px: number) => {
     if (!editor) return;
     const clamped = Math.max(LIMITS.FONT_SIZE_MIN, Math.min(LIMITS.FONT_SIZE_MAX, Math.round(px)));
     editor.chain().focus().setFontSize(`${clamped}px`).run();
+    schedulePaginate();
   };
 
   const applyTextStyle = (tag: TextStyleTag) => {
@@ -895,6 +903,7 @@ export function DocumentEditor({
     else if (tag === 'h1') chain.toggleHeading({ level: 1 }).run();
     else if (tag === 'h2') chain.toggleHeading({ level: 2 }).run();
     else chain.toggleHeading({ level: 3 }).run();
+    schedulePaginate();
   };
 
   const applyLineHeight = (lh: string) => {

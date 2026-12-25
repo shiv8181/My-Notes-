@@ -131,6 +131,10 @@
   display: none !important;
 }
 
+.doc-editor li[data-pm-li-gap] {
+  margin-top: var(--pm-li-gap, 0px) !important;
+}
+
 .doc-editor.pm-measuring li[data-pm-li-gap] {
   margin-top: 0 !important;
 }

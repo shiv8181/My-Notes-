@@ -330,7 +330,7 @@ export const PaginationDecorations = Extension.create({
                   decos.push(
                     Decoration.node(g.pos, g.pos + g.nodeSize, {
                       'data-pm-li-gap': '1',
-                      style: `margin-top: ${precise}px !important;`,
+                      style: `--pm-li-gap: ${precise}px;`,
                     }),
                   );
                 } else {

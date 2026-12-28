@@ -640,13 +640,14 @@ export function DocumentEditor({
         if (pendingBreakTargetY !== null) {
           pushBlockTo(pendingBreakTargetY);
           pendingBreakTargetY = null;
-        } else if (childIdx > 0) {
+        } else {
           const pageIndex = Math.max(0, Math.floor(shiftedTop / stride));
           const yOnPage = shiftedTop - pageIndex * stride;
           const bottomOnPage = yOnPage + naturalHeight;
 
           const isList = node.type.name === 'bulletList' || node.type.name === 'orderedList';
-          if (yOnPage >= printableHeight - 1) {
+          const isTable = node.type.name === 'table';
+          if (childIdx > 0 && yOnPage >= printableHeight - 1) {
             pushBlockTo((pageIndex + 1) * stride);
           } else if (isList && bottomOnPage > printableHeight + 1) {
             // Paginate cleanly between list items so tall bullet/numbered lists never slice text
@@ -703,9 +704,78 @@ export function DocumentEditor({
               prevLiMB = currLiMB;
               liIdx++;
             });
-          } else if (naturalHeight <= printableHeight && bottomOnPage > printableHeight + 1) {
+          } else if (isTable && bottomOnPage > printableHeight + 1) {
+            // Keep compact tables intact when the page is already mostly full;
+            // otherwise flow row-by-row so large pasted tables never leave giant blank gaps.
+            if (
+              childIdx > 0 &&
+              naturalHeight <= printableHeight * 0.4 &&
+              yOnPage >= printableHeight * 0.55
+            ) {
+              pushBlockTo((pageIndex + 1) * stride);
+            } else {
+              let rowIdx = 0;
+              let pushedWholeTable = false;
+
+              node.forEach((rowNode, rowOffset) => {
+                if (pushedWholeTable) {
+                  rowIdx++;
+                  return;
+                }
+                const rowPos = pos + 1 + rowOffset;
+                const rowDom = view.nodeDOM(rowPos);
+                if (!(rowDom instanceof HTMLElement)) {
+                  rowIdx++;
+                  return;
+                }
+                const rowRect = rowDom.getBoundingClientRect();
+                const rowShiftedTop = (rowRect.top - editorTop) / domScale + cumulativeShift;
+                const rowHeight = Math.max(0, rowRect.height / domScale);
+                const rowPage = Math.max(0, Math.floor(rowShiftedTop / stride));
+                const rowYOnPage = rowShiftedTop - rowPage * stride;
+                const rowBottomOnPage = rowYOnPage + rowHeight;
+
+                if (
+                  rowIdx === 0 &&
+                  rowYOnPage >= 24 &&
+                  (rowYOnPage >= printableHeight - 1 ||
+                    (rowHeight <= printableHeight && rowBottomOnPage > printableHeight + 1))
+                ) {
+                  pushBlockTo((rowPage + 1) * stride);
+                  pushedWholeTable = true;
+                } else if (
+                  rowIdx > 0 &&
+                  (rowYOnPage >= printableHeight - 1 ||
+                    (rowHeight <= printableHeight && rowBottomOnPage > printableHeight + 1))
+                ) {
+                  const desiredRowShift = (rowPage + 1) * stride - rowShiftedTop;
+                  if (desiredRowShift > 0.5) {
+                    let appliedCellGap = false;
+                    rowNode.forEach((cellNode, cellOffset) => {
+                      const cellPos = rowPos + 1 + cellOffset;
+                      nextGaps.push({
+                        pos: cellPos,
+                        nodeSize: cellNode.nodeSize,
+                        gapPx: desiredRowShift,
+                        kind: 'cell',
+                      });
+                      appliedCellGap = true;
+                    });
+                    if (appliedCellGap) {
+                      cumulativeShift += Math.round(desiredRowShift * 100) / 100;
+                    }
+                  }
+                }
+                rowIdx++;
+              });
+            }
+          } else if (
+            childIdx > 0 &&
+            naturalHeight <= printableHeight &&
+            bottomOnPage > printableHeight + 1
+          ) {
             pushBlockTo((pageIndex + 1) * stride);
-          } else if (yOnPage < -0.5) {
+          } else if (childIdx > 0 && yOnPage < -0.5) {
             pushBlockTo(pageIndex * stride);
           }
         }
@@ -721,7 +791,10 @@ export function DocumentEditor({
     }
 
     const nextSig = nextGaps
-      .map((g) => `${g.kind === 'li' ? 'l' : 'w'}:${g.pos}:${Math.round(g.gapPx * 100)}`)
+      .map(
+        (g) =>
+          `${g.kind === 'li' ? 'l' : g.kind === 'cell' ? 'c' : 'w'}:${g.pos}:${Math.round(g.gapPx * 100)}`,
+      )
       .join('|');
 
     if (nextSig !== lastGapsSigRef.current) {
@@ -2801,7 +2874,14 @@ export function DocumentEditor({
                   minHeight: `${stackHeight}px`,
                 }}
                 onClick={(e) => {
-                  if (e.target === e.currentTarget && editor) editor.commands.focus('end');
+                  if (!editor) return;
+                  const target = e.target as HTMLElement | null;
+                  if (
+                    target === e.currentTarget ||
+                    (target && target === editor.view.dom.parentElement)
+                  ) {
+                    editor.commands.focus('end');
+                  }
                 }}
               >
                 <EditorContent editor={editor} />

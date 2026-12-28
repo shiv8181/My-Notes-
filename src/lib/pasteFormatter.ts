@@ -730,6 +730,28 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
     el.removeAttribute('dir');
     el.removeAttribute('lang');
 
+    // Prevent pasted HTML tables from carrying rigid fixed heights/widths that cause blank pages or overflow
+    if (tag === 'colgroup' || tag === 'col') {
+      el.remove();
+      continue;
+    }
+    if (
+      tag === 'table' ||
+      tag === 'thead' ||
+      tag === 'tbody' ||
+      tag === 'tfoot' ||
+      tag === 'tr' ||
+      tag === 'td' ||
+      tag === 'th'
+    ) {
+      el.removeAttribute('width');
+      el.removeAttribute('height');
+      el.removeAttribute('valign');
+      el.removeAttribute('cellpadding');
+      el.removeAttribute('cellspacing');
+      el.removeAttribute('border');
+    }
+
     // Convert <span style="background-color:..."> into <mark> so TipTap preserves highlights
     if (tag === 'span' && highlightBg) {
       const mark = doc.createElement('mark');

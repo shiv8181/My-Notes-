@@ -384,7 +384,7 @@ export const PageBreak = Node.create({
 export interface PageGapDecoration {
   pos: number;
   gapPx: number;
-  kind?: 'widget' | 'li';
+  kind?: 'widget' | 'li' | 'cell';
   nodeSize?: number;
 }
 
@@ -392,10 +392,11 @@ export const paginationPluginKey = new PluginKey<DecorationSet>('a4PaginationDec
 
 /**
  * Non-destructive visual A4 pagination rendered via ProseMirror View Decorations.
- * Uses block-level `.pm-page-gap` spacer widgets between top-level blocks (and
- * optional `li` top margin when a long list spans a page boundary). Because
- * decorations live purely in the view layer, `editor.getHTML()`, Undo/Redo,
- * and document schema stay completely clean.
+ * Uses block-level `.pm-page-gap` spacer widgets between top-level blocks,
+ * optional `li` top margin when a long list spans a page boundary, and
+ * optional `td`/`th` top padding when a long table spans a page boundary.
+ * Because decorations live purely in the view layer, `editor.getHTML()`,
+ * Undo/Redo, and document schema stay completely clean.
  */
 export const PaginationDecorations = Extension.create({
   name: 'paginationDecorations',
@@ -420,6 +421,17 @@ export const PaginationDecorations = Extension.create({
                     Decoration.node(g.pos, g.pos + g.nodeSize, {
                       'data-pm-li-gap': '1',
                       style: `--pm-li-gap: ${precise}px;`,
+                    }),
+                  );
+                } else if (
+                  g.kind === 'cell' &&
+                  g.nodeSize &&
+                  g.pos + g.nodeSize <= tr.doc.content.size
+                ) {
+                  decos.push(
+                    Decoration.node(g.pos, g.pos + g.nodeSize, {
+                      'data-pm-cell-gap': '1',
+                      style: `--pm-td-gap: ${precise}px;`,
                     }),
                   );
                 } else {

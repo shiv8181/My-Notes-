@@ -177,6 +177,16 @@
   margin-top: 0 !important;
 }
 
+.doc-editor td[data-pm-cell-gap],
+.doc-editor th[data-pm-cell-gap] {
+  padding-top: calc(0.55em + var(--pm-td-gap, 0px)) !important;
+}
+
+.doc-editor.pm-measuring td[data-pm-cell-gap],
+.doc-editor.pm-measuring th[data-pm-cell-gap] {
+  padding-top: 0.55em !important;
+}
+
 /* Word-style 2-column (left & right) writing layout */
 .doc-editor-cols-2 .ProseMirror {
   column-count: 2;
@@ -275,10 +285,18 @@
   outline-offset: 2px;
 }
 
+.doc-editor .tableWrapper {
+  margin: 0.7em 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .doc-editor table {
   width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
-  margin: 1em 0;
+  margin: 0;
   font-size: 0.95em;
   table-layout: fixed;
 }
@@ -424,6 +442,16 @@
     margin: 0 !important;
     max-width: 100% !important;
     min-height: 0 !important;
+  }
+  .pm-page-gap {
+    display: none !important;
+  }
+  .doc-editor li[data-pm-li-gap] {
+    margin-top: 0 !important;
+  }
+  .doc-editor td[data-pm-cell-gap],
+  .doc-editor th[data-pm-cell-gap] {
+    padding-top: 0.55em !important;
   }
 }
 

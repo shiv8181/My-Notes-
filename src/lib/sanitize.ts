@@ -53,6 +53,7 @@ const ALLOWED_ATTR = [
   'size',
   'colspan',
   'rowspan',
+  'colwidth',
   'src',
   'alt',
   'width',

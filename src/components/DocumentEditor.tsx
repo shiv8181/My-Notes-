@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import {
   Color,
@@ -11,7 +12,7 @@ import Highlight from '@tiptap/extension-highlight';
 import TextAlign from '@tiptap/extension-text-align';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import { TableCell, TableHeader } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import {
   AlignCenter,
@@ -92,6 +93,9 @@ import {
   PaginationDecorations,
   ParagraphIndent,
   ParagraphLineHeight,
+  ResizableTable,
+  ResizableTableRow,
+  TrailingParagraph,
   isSafeImageSrc,
   normalizeLegacyHtmlForEditor,
   paginationPluginKey,
@@ -482,8 +486,8 @@ export function DocumentEditor({
       TextAlign.configure({ types: ['heading', 'paragraph', 'blockquote'] }),
       Subscript,
       Superscript,
-      Table.configure({ resizable: true }),
-      TableRow,
+      ResizableTable.configure({ resizable: true, handleWidth: 10, cellMinWidth: 44 }),
+      ResizableTableRow,
       TableHeader,
       TableCell,
       Image.configure({ allowBase64: true, inline: false }),
@@ -492,6 +496,7 @@ export function DocumentEditor({
       ParagraphLineHeight,
       PageBreak,
       PaginationDecorations,
+      TrailingParagraph,
     ],
     [],
   );
@@ -559,6 +564,342 @@ export function DocumentEditor({
     editorRef.current = editor;
   }, [editor]);
 
+  // Keep live page geometry in a ref for blank-space tap handling (never stale closures)
+  const pageGeometryRef = useRef({
+    pageHeight,
+    effTB,
+    stride,
+    viewMode,
+    columns,
+    baseFontSize,
+  });
+  useEffect(() => {
+    pageGeometryRef.current = { pageHeight, effTB, stride, viewMode, columns, baseFontSize };
+  }, [pageHeight, effTB, stride, viewMode, columns, baseFontSize]);
+
+  // Handle taps inside blank pagination zones (.pm-page-gap or split-table cell gap)
+  // so tapping empty space at the bottom/top of a page never jumps to another line.
+  const runPaginateRef = useRef<() => void>(() => {});
+
+  const handleBlankGapClick = useCallback(
+    (
+      e: Pick<MouseEvent, 'clientX' | 'clientY' | 'preventDefault' | 'stopPropagation'>,
+      edDom: HTMLElement,
+      target: HTMLElement | null,
+    ): boolean => {
+      if (!editor || editor.isDestroyed) return false;
+      const geo = pageGeometryRef.current;
+      if (geo.viewMode !== 'print' || geo.columns !== 1) return false;
+
+      const editorRect = edDom.getBoundingClientRect();
+      const rawScale = edDom.offsetWidth > 0 ? editorRect.width / edDom.offsetWidth : 1;
+      const domScale = rawScale > 0.05 ? rawScale : 1;
+      const printableHeight = Math.max(96, geo.pageHeight - geo.effTB * 2);
+      const computedFs = parseFloat(window.getComputedStyle(edDom).fontSize);
+      const basePx = Math.max(12, Number.isFinite(computedFs) && computedFs > 0 ? computedFs : geo.baseFontSize);
+      // Matches `.doc-editor p` border-box height (line-height: 1.3) and bottom margin (0.32em)
+      const lineHeightPx = Math.ceil(basePx * 1.3);
+      const lineMarginPx = Math.round(basePx * 0.32);
+      const lineStepPx = lineHeightPx + lineMarginPx;
+      const clickDocY = (e.clientY - editorRect.top) / domScale;
+      const focusIfNeeded = () => {
+        if (!editor.isFocused) editor.view.focus();
+      };
+
+      // Case 1: Tap landed inside the blank padding-top gap of a split table row on Page N
+      const gapCell = target?.closest?.(
+        'td[data-pm-cell-gap], th[data-pm-cell-gap]',
+      ) as HTMLElement | null;
+      if (gapCell && edDom.contains(gapCell)) {
+        const cellRect = gapCell.getBoundingClientRect();
+        const cellTopDocY = (cellRect.top - editorRect.top) / domScale;
+        const startPage = Math.max(0, Math.floor(cellTopDocY / geo.stride));
+        const prevPageBottom = startPage * geo.stride + printableHeight;
+        const nextPageTop = (startPage + 1) * geo.stride;
+
+        if (clickDocY <= prevPageBottom + 2) {
+          // Blank gap above a page break has no writable space — ignore cleanly without
+          // redirecting the cursor to the previous row or showing a writing hint.
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+        // Tapped strictly on the continued row on Page N+1: focus cleanly inside this cell
+        if (clickDocY >= nextPageTop - 4) {
+          try {
+            const cellStartPos = editor.view.posAtDOM(gapCell, 0);
+            const $pos = editor.state.doc.resolve(
+              Math.min(cellStartPos + 1, editor.state.doc.content.size),
+            );
+            editor.view.dispatch(editor.state.tr.setSelection(TextSelection.near($pos, 1)));
+            focusIfNeeded();
+            e.preventDefault();
+            e.stopPropagation();
+          } catch {
+            // Fall back to default click
+          }
+          return true;
+        }
+        return true;
+      }
+
+      // Case 2: Tap landed inside a .pm-page-gap OR the margin-bottom strip directly above it
+      const gapEls = Array.from(edDom.querySelectorAll('.pm-page-gap')) as HTMLElement[];
+      for (const gapEl of gapEls) {
+        const gRect = gapEl.getBoundingClientRect();
+        const prevEl = gapEl.previousElementSibling as HTMLElement | null;
+        const hasPrev = Boolean(prevEl && !prevEl.classList.contains('pm-page-gap'));
+        const prevBottomScreen = hasPrev ? prevEl!.getBoundingClientRect().bottom : gRect.top;
+        const zoneTop = Math.max(gRect.top - 28 * domScale, prevBottomScreen - 1);
+        const zoneBottom = gRect.bottom + 1;
+
+        if (e.clientY >= zoneTop && e.clientY <= zoneBottom) {
+          const gapPos = Number(gapEl.dataset.gapPos);
+          if (!Number.isFinite(gapPos) || gapPos < 0 || gapPos > editor.state.doc.content.size) {
+            return false;
+          }
+          const prevBottomDocY = (prevBottomScreen - editorRect.top) / domScale;
+          const prevMB = hasPrev
+            ? parseFloat(window.getComputedStyle(prevEl!).marginBottom) || 0
+            : 0;
+          const gapTopDocY = (gRect.top - editorRect.top) / domScale;
+          const gapPage = Math.max(0, Math.floor(gapTopDocY / geo.stride));
+          const pagePrintableBottom = gapPage * geo.stride + printableHeight;
+          const nextPageTop = (gapPage + 1) * geo.stride;
+          const $gap = editor.state.doc.resolve(gapPos);
+
+          // Tapped in the blank space at the bottom of Page N (above bottom margin)
+          if (clickDocY <= pagePrintableBottom + 4) {
+            const before = $gap.nodeBefore;
+            const hasEmptyLineAbove = Boolean(
+              before && before.type.name === 'paragraph' && before.content.size === 0,
+            );
+            const startDocY = Math.max(prevBottomDocY + prevMB, gapTopDocY);
+            const availableAfterPrev = pagePrintableBottom - startDocY;
+            const maxFittingLines =
+              availableAfterPrev < lineHeightPx + 1
+                ? 0
+                : Math.floor((availableAfterPrev - lineHeightPx) / lineStepPx) + 1;
+
+            // Tapped right on/adjacent to an already-empty line directly above the gap
+            if (hasEmptyLineAbove && clickDocY <= prevBottomDocY + lineStepPx * 0.45) {
+              const tr = editor.state.tr.setSelection(
+                TextSelection.create(editor.state.doc, gapPos - 1),
+              );
+              editor.view.dispatch(tr);
+              focusIfNeeded();
+              e.preventDefault();
+              e.stopPropagation();
+              return true;
+            }
+
+            // Insert empty lines down to the exact line the user tapped, clamped strictly to
+            // lines that physically fit on Page N so the cursor never teleports to Page N+1.
+            if (maxFittingLines >= 1 && editor.state.schema.nodes.paragraph) {
+              const wantedLines = Math.max(
+                1,
+                Math.round((clickDocY - startDocY + lineHeightPx * 0.5) / lineStepPx),
+              );
+              const linesToInsert = Math.min(maxFittingLines, wantedLines);
+              const pNodes = Array.from({ length: linesToInsert }, () =>
+                editor.state.schema.nodes.paragraph.create(),
+              );
+              const tr = editor.state.tr.insert(gapPos, pNodes);
+              tr.setSelection(TextSelection.create(tr.doc, gapPos + linesToInsert * 2 - 1));
+              editor.view.dispatch(tr);
+              focusIfNeeded();
+              // Run synchronously so the `side: -1` gap widget never stays above the new <p>
+              runPaginateRef.current();
+              e.preventDefault();
+              e.stopPropagation();
+              return true;
+            }
+
+            // Not enough space left on Page N to write another line — ignore cleanly with
+            // no cursor jump back to the previous line and no writing hint.
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+
+          // Tapped strictly on Page N+1 (never inside Page N's bottom margin or desk gap):
+          // focus cleanly at the start of the first line on Page N+1
+          if (clickDocY >= nextPageTop - 4) {
+            const sel = TextSelection.near($gap, 1);
+            editor.view.dispatch(editor.state.tr.setSelection(sel));
+            focusIfNeeded();
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+
+          // Tapped directly inside the non-printable desk gap: ignore cleanly without jumping
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+      }
+
+      // Case 3: Word-style Click-and-Type in the blank area below the final block on the last page
+      const lastEl = edDom.lastElementChild as HTMLElement | null;
+      if (lastEl && !lastEl.classList.contains('pm-page-gap')) {
+        const lastRect = lastEl.getBoundingClientRect();
+        const lastBottomDocY = (lastRect.bottom - editorRect.top) / domScale;
+        if (clickDocY > lastBottomDocY - 1) {
+          const lastMB = parseFloat(window.getComputedStyle(lastEl).marginBottom) || 0;
+          const lastPage = Math.max(0, Math.floor(Math.max(0, lastBottomDocY - 1) / geo.stride));
+          const lastPagePrintableBottom = lastPage * geo.stride + printableHeight;
+
+          // Ignore taps inside the non-printable bottom margin of the last page
+          if (clickDocY > lastPagePrintableBottom + 4) {
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+
+          const lastNode = editor.state.doc.lastChild;
+          const hasEmptyLastLine = Boolean(
+            lastNode && lastNode.type.name === 'paragraph' && lastNode.content.size === 0,
+          );
+          const startDocY = lastBottomDocY + lastMB;
+          const availableAfterLast = lastPagePrintableBottom - startDocY;
+          const maxFittingLines =
+            availableAfterLast < lineHeightPx + 1
+              ? 0
+              : Math.floor((availableAfterLast - lineHeightPx) / lineStepPx) + 1;
+
+          // Tapped right on/adjacent to an already-empty trailing line
+          if (hasEmptyLastLine && clickDocY <= lastBottomDocY + lineStepPx * 0.45) {
+            const endPos = Math.max(1, editor.state.doc.content.size - 1);
+            editor.view.dispatch(
+              editor.state.tr.setSelection(TextSelection.create(editor.state.doc, endPos)),
+            );
+            focusIfNeeded();
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+
+          if (maxFittingLines >= 1 && editor.state.schema.nodes.paragraph) {
+            const wantedLines = Math.max(
+              1,
+              Math.round((clickDocY - startDocY + lineHeightPx * 0.5) / lineStepPx),
+            );
+            const linesToInsert = Math.min(maxFittingLines, wantedLines);
+            const insertPos = editor.state.doc.content.size;
+            const pNodes = Array.from({ length: linesToInsert }, () =>
+              editor.state.schema.nodes.paragraph.create(),
+            );
+            const tr = editor.state.tr.insert(insertPos, pNodes);
+            tr.setSelection(TextSelection.create(tr.doc, insertPos + linesToInsert * 2 - 1));
+            editor.view.dispatch(tr);
+            focusIfNeeded();
+            runPaginateRef.current();
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+
+          // No room for another line on the last page — ignore cleanly with no cursor jump
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+      }
+
+      return false;
+    },
+    [editor],
+  );
+
+  // When tapping blank lines below a table/heading/paragraph on a page (inside a .pm-page-gap
+  // spacer, its preceding margin strip, or a split-table cell gap), place a writable cursor
+  // right there on that page instead of redirecting to another line or the end of the document.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const edDom = editor.view.dom as HTMLElement;
+    let downX = 0;
+    let downY = 0;
+    let downInBlankGap = false;
+
+    const isContentTarget = (target: HTMLElement | null) =>
+      Boolean(
+        target?.closest(
+          'a, img, button, input, select, textarea, h1, h2, h3, p, li, blockquote, pre',
+        ),
+      );
+
+    const isInBlankGapZone = (clientY: number, target: HTMLElement | null): boolean => {
+      const geo = pageGeometryRef.current;
+      if (geo.viewMode !== 'print' || geo.columns !== 1) return false;
+      if (!target || isContentTarget(target)) return false;
+
+      if (target.closest('td[data-pm-cell-gap], th[data-pm-cell-gap]')) return true;
+
+      const editorRect = edDom.getBoundingClientRect();
+      const rawScale = edDom.offsetWidth > 0 ? editorRect.width / edDom.offsetWidth : 1;
+      const domScale = rawScale > 0.05 ? rawScale : 1;
+      const gapEls = Array.from(edDom.querySelectorAll('.pm-page-gap')) as HTMLElement[];
+      for (const gapEl of gapEls) {
+        const gRect = gapEl.getBoundingClientRect();
+        const prevEl = gapEl.previousElementSibling as HTMLElement | null;
+        const hasPrev = Boolean(prevEl && !prevEl.classList.contains('pm-page-gap'));
+        const prevBottomScreen = hasPrev ? prevEl!.getBoundingClientRect().bottom : gRect.top;
+        const zoneTop = Math.max(gRect.top - 28 * domScale, prevBottomScreen - 1);
+        if (clientY >= zoneTop && clientY <= gRect.bottom + 1) return true;
+      }
+
+      const lastEl = edDom.lastElementChild as HTMLElement | null;
+      if (lastEl && !lastEl.classList.contains('pm-page-gap')) {
+        if (clientY > lastEl.getBoundingClientRect().bottom - 1) return true;
+      }
+      return false;
+    };
+
+    const recordDown = (clientX: number, clientY: number, target: HTMLElement | null) => {
+      downX = clientX;
+      downY = clientY;
+      downInBlankGap = isInBlankGapZone(clientY, target);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      recordDown(e.clientX, e.clientY, target);
+      // Stop ProseMirror from prematurely jumping the caret into the next page's table or
+      // previous heading before `click` places the cursor on the exact tapped blank line.
+      if (downInBlankGap) {
+        e.preventDefault();
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        recordDown(e.touches[0].clientX, e.touches[0].clientY, e.target as HTMLElement | null);
+      }
+    };
+
+    const onClick = (e: MouseEvent) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) {
+        downInBlankGap = false;
+        return;
+      }
+      if (!downInBlankGap && !editor.state.selection.empty) return;
+      downInBlankGap = false;
+
+      const target = e.target as HTMLElement | null;
+      if (!target || isContentTarget(target)) return;
+
+      handleBlankGapClick(e, edDom, target);
+    };
+
+    edDom.addEventListener('mousedown', onMouseDown, true);
+    edDom.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    edDom.addEventListener('click', onClick, true);
+    return () => {
+      edDom.removeEventListener('mousedown', onMouseDown, true);
+      edDom.removeEventListener('touchstart', onTouchStart, true);
+      edDom.removeEventListener('click', onClick, true);
+    };
+  }, [editor, handleBlankGapClick]);
+
   // Compute exact, zero-drift A4 visual pagination using ProseMirror spacer widgets.
   // Note: `.ProseMirror` sits inside the wrapper's `paddingTop: effTB`, so `editorTop`
   // is already y = 0 of Page 1's printable area (page `p` covers [p * stride, p * stride + printableHeight]).
@@ -586,9 +927,10 @@ export function DocumentEditor({
     let cumulativeShift = 0;
     let maxBottom = 0;
 
-    // Hide existing gap spacers synchronously during measurement so every node reports
-    // its true unshifted natural position with zero cumulative margin-collapse drift.
+    // Hide existing gap spacers synchronously during measurement and force reflow so
+    // collapsed table rows report their true natural height with zero stale padding drift.
     editorDom.classList.add('pm-measuring');
+    void editorDom.offsetHeight;
     try {
       const editorRect = editorDom.getBoundingClientRect();
       const rawScale = editorDom.offsetWidth > 0 ? editorRect.width / editorDom.offsetWidth : 1;
@@ -705,70 +1047,86 @@ export function DocumentEditor({
               liIdx++;
             });
           } else if (isTable && bottomOnPage > printableHeight + 1) {
-            // Keep compact tables intact when the page is already mostly full;
-            // otherwise flow row-by-row so large pasted tables never leave giant blank gaps.
-            if (
-              childIdx > 0 &&
-              naturalHeight <= printableHeight * 0.4 &&
-              yOnPage >= printableHeight * 0.55
-            ) {
-              pushBlockTo((pageIndex + 1) * stride);
-            } else {
-              let rowIdx = 0;
-              let pushedWholeTable = false;
-
-              node.forEach((rowNode, rowOffset) => {
-                if (pushedWholeTable) {
-                  rowIdx++;
-                  return;
-                }
-                const rowPos = pos + 1 + rowOffset;
-                const rowDom = view.nodeDOM(rowPos);
-                if (!(rowDom instanceof HTMLElement)) {
-                  rowIdx++;
-                  return;
-                }
-                const rowRect = rowDom.getBoundingClientRect();
-                const rowShiftedTop = (rowRect.top - editorTop) / domScale + cumulativeShift;
-                const rowHeight = Math.max(0, rowRect.height / domScale);
-                const rowPage = Math.max(0, Math.floor(rowShiftedTop / stride));
-                const rowYOnPage = rowShiftedTop - rowPage * stride;
-                const rowBottomOnPage = rowYOnPage + rowHeight;
-
-                if (
-                  rowIdx === 0 &&
-                  rowYOnPage >= 24 &&
-                  (rowYOnPage >= printableHeight - 1 ||
-                    (rowHeight <= printableHeight && rowBottomOnPage > printableHeight + 1))
-                ) {
-                  pushBlockTo((rowPage + 1) * stride);
-                  pushedWholeTable = true;
-                } else if (
-                  rowIdx > 0 &&
-                  (rowYOnPage >= printableHeight - 1 ||
-                    (rowHeight <= printableHeight && rowBottomOnPage > printableHeight + 1))
-                ) {
-                  const desiredRowShift = (rowPage + 1) * stride - rowShiftedTop;
-                  if (desiredRowShift > 0.5) {
-                    let appliedCellGap = false;
-                    rowNode.forEach((cellNode, cellOffset) => {
-                      const cellPos = rowPos + 1 + cellOffset;
-                      nextGaps.push({
-                        pos: cellPos,
-                        nodeSize: cellNode.nodeSize,
-                        gapPx: desiredRowShift,
-                        kind: 'cell',
-                      });
-                      appliedCellGap = true;
-                    });
-                    if (appliedCellGap) {
-                      cumulativeShift += Math.round(desiredRowShift * 100) / 100;
-                    }
-                  }
-                }
-                rowIdx++;
+            // Never shove a whole table off the page leaving huge blank space below a heading.
+            // Flow row-by-row; only push the table if the header (+ first body row) won't fit.
+            let firstRowIsHeader = false;
+            if (node.childCount > 0) {
+              node.child(0).forEach((c) => {
+                if (c.type.name === 'tableHeader') firstRowIsHeader = true;
               });
             }
+            const firstRowDom = node.childCount > 0 ? view.nodeDOM(pos + 1) : null;
+            const firstRowHeight =
+              firstRowDom instanceof HTMLElement
+                ? Math.max(0, firstRowDom.getBoundingClientRect().height / domScale)
+                : 0;
+            const secondRowDom =
+              node.childCount > 1 ? view.nodeDOM(pos + 1 + node.child(0).nodeSize) : null;
+            const secondRowHeight =
+              secondRowDom instanceof HTMLElement
+                ? Math.max(0, secondRowDom.getBoundingClientRect().height / domScale)
+                : 0;
+            const minNeededTopHeight = firstRowIsHeader
+              ? firstRowHeight + secondRowHeight
+              : firstRowHeight;
+
+            let rowIdx = 0;
+            let pushedWholeTable = false;
+
+            node.forEach((rowNode, rowOffset) => {
+              if (pushedWholeTable) {
+                rowIdx++;
+                return;
+              }
+              const rowPos = pos + 1 + rowOffset;
+              const rowDom = view.nodeDOM(rowPos);
+              if (!(rowDom instanceof HTMLElement)) {
+                rowIdx++;
+                return;
+              }
+              const rowRect = rowDom.getBoundingClientRect();
+              const rowShiftedTop = (rowRect.top - editorTop) / domScale + cumulativeShift;
+              const rowHeight = Math.max(0, rowRect.height / domScale);
+              const rowPage = Math.max(0, Math.floor(rowShiftedTop / stride));
+              const rowYOnPage = rowShiftedTop - rowPage * stride;
+              const rowBottomOnPage = rowYOnPage + rowHeight;
+
+              if (
+                rowIdx === 0 &&
+                childIdx > 0 &&
+                rowYOnPage >= 24 &&
+                (rowYOnPage >= printableHeight - 1 ||
+                  (minNeededTopHeight <= printableHeight &&
+                    rowYOnPage + minNeededTopHeight > printableHeight + 1))
+              ) {
+                pushBlockTo((rowPage + 1) * stride);
+                pushedWholeTable = true;
+              } else if (
+                rowIdx > 0 &&
+                (rowYOnPage >= printableHeight - 1 ||
+                  (rowHeight <= printableHeight && rowBottomOnPage > printableHeight + 1))
+              ) {
+                const desiredRowShift = (rowPage + 1) * stride - rowShiftedTop;
+                const maxReasonableGap = (pageHeight - printableHeight) + PAGE_GAP_PX + rowHeight + 16;
+                if (desiredRowShift > 0.5 && desiredRowShift <= maxReasonableGap) {
+                  let appliedCellGap = false;
+                  rowNode.forEach((cellNode, cellOffset) => {
+                    const cellPos = rowPos + 1 + cellOffset;
+                    nextGaps.push({
+                      pos: cellPos,
+                      nodeSize: cellNode.nodeSize,
+                      gapPx: desiredRowShift,
+                      kind: 'cell',
+                    });
+                    appliedCellGap = true;
+                  });
+                  if (appliedCellGap) {
+                    cumulativeShift += Math.round(desiredRowShift * 100) / 100;
+                  }
+                }
+              }
+              rowIdx++;
+            });
           } else if (
             childIdx > 0 &&
             naturalHeight <= printableHeight &&
@@ -805,7 +1163,7 @@ export function DocumentEditor({
 
     const neededPages = Math.max(1, Math.floor(Math.max(0, maxBottom - 1) / stride) + 1);
     setPageCount((prev) => (prev === neededPages ? prev : neededPages));
-  }, [editor, viewMode, columns, pageHeight, effTB, stride]);
+  }, [editor, viewMode, columns, pageHeight, effTB, effLR, stride]);
 
   const schedulePaginateRef = useRef<() => void>(() => {});
   const schedulePaginate = useCallback(() => {
@@ -817,12 +1175,15 @@ export function DocumentEditor({
   }, [runPaginate]);
 
   useEffect(() => {
+    runPaginateRef.current = runPaginate;
     schedulePaginateRef.current = schedulePaginate;
-  }, [schedulePaginate]);
+  }, [runPaginate, schedulePaginate]);
 
-  // Trigger pagination when layout geometry changes
+  // Trigger pagination (plus a short settle pass for table reflow) when layout geometry changes
   useEffect(() => {
     schedulePaginate();
+    const t = window.setTimeout(() => schedulePaginateRef.current(), 60);
+    return () => window.clearTimeout(t);
   }, [pageWidth, pageMargins, viewMode, orientation, columns, baseFontFamily, baseFontSize, schedulePaginate]);
 
   // Re-paginate once custom webfonts (initial OR newly picked mid-session) or images finish loading
@@ -1187,6 +1548,462 @@ export function DocumentEditor({
     setActivePopover(null);
     setActiveTab('table');
   };
+
+  // Locate active table node, row index, and visual column index from ProseMirror selection
+  const getActiveTableInfo = () => {
+    if (!editor || editor.isDestroyed) return null;
+    const { $from } = editor.state.selection;
+    let tableDepth = -1;
+    for (let d = $from.depth; d > 0; d--) {
+      if ($from.node(d).type.name === 'table') {
+        tableDepth = d;
+        break;
+      }
+    }
+    if (tableDepth < 0) return null;
+    const tablePos = $from.before(tableDepth);
+    const tableNode = $from.node(tableDepth);
+    const rowIndex = $from.depth > tableDepth ? $from.index(tableDepth) : 0;
+    const cellIndex = $from.depth > tableDepth + 1 ? $from.index(tableDepth + 1) : 0;
+
+    // Compute total column count from row 0 (accounting for colspan)
+    let colCount = 0;
+    if (tableNode.childCount > 0) {
+      tableNode.child(0).forEach((cell) => {
+        colCount += Number(cell.attrs.colspan) || 1;
+      });
+    }
+    if (colCount <= 0) return null;
+
+    // Compute visual start column index of selected cell
+    let colIndex = 0;
+    if (rowIndex < tableNode.childCount) {
+      const rowNode = tableNode.child(rowIndex);
+      for (let i = 0; i < Math.min(cellIndex, rowNode.childCount); i++) {
+        colIndex += Number(rowNode.child(i).attrs.colspan) || 1;
+      }
+    }
+    colIndex = Math.max(0, Math.min(colCount - 1, colIndex));
+
+    const wrapperDom = editor.view.nodeDOM(tablePos);
+    const tableDom =
+      wrapperDom instanceof HTMLTableElement
+        ? wrapperDom
+        : wrapperDom instanceof HTMLElement
+          ? wrapperDom.querySelector('table')
+          : null;
+
+    return { tablePos, tableNode, rowIndex, colIndex, colCount, tableDom };
+  };
+
+  // Apply explicit pixel widths across all rows of a table in one undoable transaction
+  const applyTableColumnWidths = useCallback(
+    (
+      tablePos: number,
+      tableNode: ReturnType<typeof getActiveTableInfo> extends infer T
+        ? T extends { tableNode: infer N }
+          ? N
+          : never
+        : never,
+      widths: number[] | null,
+    ) => {
+      if (!editor || editor.isDestroyed) return;
+      const tr = editor.state.tr;
+      let changed = false;
+
+      tableNode.forEach((rowNode, rowOffset) => {
+        const rowPos = tablePos + 1 + rowOffset;
+        let visualCol = 0;
+        rowNode.forEach((cellNode, cellOffset) => {
+          const span = Math.max(1, Number(cellNode.attrs.colspan) || 1);
+          const cellPos = rowPos + 1 + cellOffset;
+          const nextColwidth =
+            widths === null
+              ? null
+              : Array.from({ length: span }, (_, idx) =>
+                  Math.max(44, Math.round(widths[visualCol + idx] ?? 80)),
+                );
+          const prev = cellNode.attrs.colwidth as number[] | null;
+          const same =
+            prev === nextColwidth ||
+            (Array.isArray(prev) &&
+              Array.isArray(nextColwidth) &&
+              prev.length === nextColwidth.length &&
+              prev.every((v, i) => v === nextColwidth[i]));
+          if (!same) {
+            tr.setNodeMarkup(cellPos, undefined, { ...cellNode.attrs, colwidth: nextColwidth });
+            changed = true;
+          }
+          visualCol += span;
+        });
+      });
+
+      if (changed) {
+        editor.view.dispatch(tr);
+        schedulePaginate();
+      }
+    },
+    [editor, schedulePaginate],
+  );
+
+  // Measure live unscaled visual widths for each column of a <table>
+  const measureTableColumnWidths = (tableDom: HTMLTableElement, colCount: number): number[] => {
+    const tableRect = tableDom.getBoundingClientRect();
+    const scale = tableDom.offsetWidth > 0 ? tableRect.width / tableDom.offsetWidth : 1;
+    const domScale = scale > 0.05 ? scale : 1;
+    const cols = tableDom.querySelectorAll('colgroup > col');
+    if (cols.length === colCount) {
+      const colWidths = Array.from(cols).map((c) => {
+        const w = (c as HTMLElement).getBoundingClientRect().width / domScale;
+        return Math.max(44, Math.round(w));
+      });
+      if (colWidths.every((w) => Number.isFinite(w) && w >= 44)) return colWidths;
+    }
+    const firstRow = tableDom.querySelector('tr');
+    if (firstRow) {
+      const widths: number[] = [];
+      Array.from(firstRow.children).forEach((cell) => {
+        const span = Math.max(1, Number(cell.getAttribute('colspan')) || 1);
+        const cellW = (cell as HTMLElement).getBoundingClientRect().width / domScale / span;
+        for (let k = 0; k < span; k++) widths.push(Math.max(44, Math.round(cellW)));
+      });
+      if (widths.length === colCount) return widths;
+    }
+    const totalW = Math.max(colCount * 80, Math.round(tableRect.width / domScale));
+    const equal = Math.max(44, Math.round(totalW / colCount));
+    return Array.from({ length: colCount }, () => equal);
+  };
+
+  const adjustActiveColumnWidth = (deltaPx: number) => {
+    const info = getActiveTableInfo();
+    if (!info || !info.tableDom || info.colCount < 2) {
+      flashToast('Select a table with at least 2 columns to resize.');
+      return;
+    }
+    const widths = measureTableColumnWidths(info.tableDom, info.colCount);
+    const colIdx = info.colIndex;
+    const neighborIdx = colIdx < info.colCount - 1 ? colIdx + 1 : colIdx - 1;
+    const minW = 44;
+    const pairSum = widths[colIdx] + widths[neighborIdx];
+    const desired = Math.max(minW, Math.min(pairSum - minW, widths[colIdx] + deltaPx));
+    const actualDelta = desired - widths[colIdx];
+    if (Math.abs(actualDelta) < 1) return;
+    widths[colIdx] = desired;
+    widths[neighborIdx] = pairSum - desired;
+    applyTableColumnWidths(info.tablePos, info.tableNode, widths);
+  };
+
+  const adjustActiveRowHeight = (deltaPx: number) => {
+    if (!editor || editor.isDestroyed) return;
+    const info = getActiveTableInfo();
+    if (!info) return;
+    let targetRowPos = -1;
+    let targetRowNode: ReturnType<typeof info.tableNode.child> | null = null;
+    info.tableNode.forEach((rowNode, rowOffset, idx) => {
+      if (idx === info.rowIndex) {
+        targetRowPos = info.tablePos + 1 + rowOffset;
+        targetRowNode = rowNode;
+      }
+    });
+    if (targetRowPos < 0 || !targetRowNode) return;
+    const rowNode = targetRowNode as ReturnType<typeof info.tableNode.child>;
+    const existingStyle = String(rowNode.attrs.style || '');
+    const match = existingStyle.match(/(?:min-)?height\s*:\s*([\d.]+)px/i);
+    let currentH = match ? parseFloat(match[1]) : 0;
+
+    if (!currentH || !Number.isFinite(currentH)) {
+      const rowDom = editor.view.nodeDOM(targetRowPos);
+      if (rowDom instanceof HTMLElement && info.tableDom) {
+        const scale =
+          info.tableDom.offsetWidth > 0
+            ? info.tableDom.getBoundingClientRect().width / info.tableDom.offsetWidth
+            : 1;
+        const domScale = scale > 0.05 ? scale : 1;
+        let rawH = rowDom.getBoundingClientRect().height / domScale;
+        // Exclude pagination cell gap so shrinking a row across a page break stays accurate
+        const gappedCell = rowDom.querySelector('[data-pm-cell-gap]') as HTMLElement | null;
+        if (gappedCell) {
+          const tdGap = parseFloat(window.getComputedStyle(gappedCell).getPropertyValue('--pm-td-gap')) || 0;
+          rawH = Math.max(20, rawH - tdGap);
+        }
+        currentH = rawH;
+      } else {
+        currentH = 36;
+      }
+    }
+
+    const nextH = Math.max(20, Math.min(480, Math.round(currentH + deltaPx)));
+    const tr = editor.state.tr.setNodeMarkup(targetRowPos, undefined, {
+      ...rowNode.attrs,
+      style: `height: ${nextH}px`,
+    });
+    editor.view.dispatch(tr);
+    schedulePaginate();
+    flashToast(`Row height: ${nextH}px`);
+  };
+
+  const adjustActiveTableSize = (deltaPct: number) => {
+    if (!editor || editor.isDestroyed) return;
+    const info = getActiveTableInfo();
+    if (!info) return;
+    const existingStyle = String(info.tableNode.attrs.style || '');
+    const mwMatch = existingStyle.match(/max-width\s*:\s*([\d.]+)%/i);
+    const fsMatch = existingStyle.match(/font-size\s*:\s*([\d.]+)%/i);
+    const curWidth = mwMatch ? parseFloat(mwMatch[1]) : 100;
+    const curScale = fsMatch ? parseFloat(fsMatch[1]) : 100;
+
+    const nextScale = Math.max(60, Math.min(125, Math.round(curScale + deltaPct)));
+    const nextWidth = Math.max(55, Math.min(100, nextScale));
+
+    if (nextScale === curScale && nextWidth === curWidth) return;
+
+    const parts: string[] = [];
+    if (nextWidth < 100) parts.push(`max-width: ${nextWidth}%`);
+    if (nextScale !== 100) parts.push(`font-size: ${nextScale}%`);
+    const nextStyle = parts.length > 0 ? parts.join('; ') : null;
+
+    const tr = editor.state.tr.setNodeMarkup(info.tablePos, undefined, {
+      ...info.tableNode.attrs,
+      style: nextStyle,
+    });
+    editor.view.dispatch(tr);
+    schedulePaginate();
+    flashToast(
+      nextWidth < 100
+        ? `Table size: ${nextScale}% · Width ${nextWidth}%`
+        : `Table size: ${nextScale}%`,
+    );
+  };
+
+  const autoFitActiveTable = () => {
+    if (!editor || editor.isDestroyed) return;
+    const info = getActiveTableInfo();
+    if (!info) return;
+    const tr = editor.state.tr;
+    let changed = false;
+
+    if (info.tableNode.attrs.style) {
+      tr.setNodeMarkup(info.tablePos, undefined, { ...info.tableNode.attrs, style: null });
+      changed = true;
+    }
+
+    info.tableNode.forEach((rowNode, rowOffset) => {
+      const rowPos = info.tablePos + 1 + rowOffset;
+      if (rowNode.attrs.style) {
+        tr.setNodeMarkup(rowPos, undefined, { ...rowNode.attrs, style: null });
+        changed = true;
+      }
+      rowNode.forEach((cellNode, cellOffset) => {
+        if (cellNode.attrs.colwidth) {
+          tr.setNodeMarkup(rowPos + 1 + cellOffset, undefined, {
+            ...cellNode.attrs,
+            colwidth: null,
+          });
+          changed = true;
+        }
+      });
+    });
+
+    if (changed) {
+      editor.view.dispatch(tr);
+      schedulePaginate();
+    }
+    flashToast('Table reset to auto-fit');
+  };
+
+  const splitTableAtCursor = () => {
+    if (!editor || editor.isDestroyed) return;
+    const info = getActiveTableInfo();
+    if (!info) return;
+    const { tablePos, tableNode, rowIndex } = info;
+    const totalRows = tableNode.childCount;
+    const firstRowHasHeader =
+      totalRows > 0 &&
+      (() => {
+        let has = false;
+        tableNode.child(0).forEach((cell) => {
+          if (cell.type.name === 'tableHeader') has = true;
+        });
+        return has;
+      })();
+
+    const minSplitRow = firstRowHasHeader ? 2 : 1;
+    if (rowIndex < minSplitRow || rowIndex >= totalRows) {
+      flashToast('Tap a row below the header to split the table here.');
+      return;
+    }
+
+    const { schema } = editor.state;
+    type PmNode = ReturnType<typeof tableNode.child>;
+    const rowsBefore: PmNode[] = [];
+    const rowsAfter: PmNode[] = [];
+    tableNode.forEach((row, _offset, idx) => {
+      if (idx < rowIndex) rowsBefore.push(row);
+      else rowsAfter.push(row);
+    });
+    if (firstRowHasHeader) {
+      const headerClone = tableNode.child(0).copy(tableNode.child(0).content);
+      rowsAfter.unshift(headerClone);
+    }
+
+    const topTable = tableNode.type.create(tableNode.attrs, rowsBefore);
+    const spacer = schema.nodes.paragraph.create();
+    const bottomTable = tableNode.type.create(tableNode.attrs, rowsAfter);
+    const tr = editor.state.tr.replaceWith(tablePos, tablePos + tableNode.nodeSize, [
+      topTable,
+      spacer,
+      bottomTable,
+    ]);
+    editor.view.dispatch(tr);
+    editor.commands.focus();
+    schedulePaginate();
+    flashToast(firstRowHasHeader ? 'Table split with header copied' : 'Table split into two');
+  };
+
+  // Touch-friendly column border dragging for Android phones/tablets
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const edDom = editor.view.dom as HTMLElement;
+    let dragging = false;
+    let startX = 0;
+    let dragTable: HTMLTableElement | null = null;
+    let dragColIndex = -1;
+    let dragColWidths: number[] = [];
+    let dragScale = 1;
+    let dragTablePos = -1;
+    let dragTableNode: ReturnType<typeof getActiveTableInfo> extends infer T
+      ? T extends { tableNode: infer N }
+        ? N | null
+        : null
+      : null = null;
+    let guideLine: HTMLDivElement | null = null;
+    let lastDelta = 0;
+
+    const cleanup = () => {
+      dragging = false;
+      dragTable = null;
+      dragTableNode = null;
+      dragColIndex = -1;
+      lastDelta = 0;
+      if (guideLine) {
+        guideLine.remove();
+        guideLine = null;
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const target = e.target as HTMLElement | null;
+      const cell = target?.closest('td, th') as HTMLTableCellElement | null;
+      if (!cell || !edDom.contains(cell)) return;
+      const table = cell.closest('table') as HTMLTableElement | null;
+      if (!table) return;
+      const rect = cell.getBoundingClientRect();
+      // Only start drag if finger touches right on a column's inner vertical border (±14px)
+      if (Math.abs(touch.clientX - rect.right) > 14) return;
+
+      const row = cell.parentElement as HTMLTableRowElement | null;
+      if (!row || cell === row.lastElementChild) return;
+
+      const scale = table.offsetWidth > 0 ? table.getBoundingClientRect().width / table.offsetWidth : 1;
+      const domScale = scale > 0.05 ? scale : 1;
+
+      // Resolve ProseMirror table node position
+      let tablePos = -1;
+      try {
+        const posInTable = editor.view.posAtDOM(table, 0);
+        const $pos = editor.state.doc.resolve(Math.min(posInTable, editor.state.doc.content.size));
+        for (let d = $pos.depth; d > 0; d--) {
+          if ($pos.node(d).type.name === 'table') {
+            tablePos = $pos.before(d);
+            dragTableNode = $pos.node(d);
+            break;
+          }
+        }
+      } catch {
+        return;
+      }
+      if (tablePos < 0 || !dragTableNode) return;
+
+      // Resolve visual column index from cell's right edge
+      let colCount = 0;
+      dragTableNode.child(0).forEach((c) => {
+        colCount += Number(c.attrs.colspan) || 1;
+      });
+      if (colCount < 2) return;
+
+      let visualRightCol = -1;
+      let runningCol = 0;
+      for (const sibling of Array.from(row.children)) {
+        const span = Math.max(1, Number(sibling.getAttribute('colspan')) || 1);
+        runningCol += span;
+        if (sibling === cell) {
+          visualRightCol = runningCol - 1;
+          break;
+        }
+      }
+      if (visualRightCol < 0 || visualRightCol >= colCount - 1) return;
+
+      dragging = true;
+      startX = touch.clientX;
+      dragTable = table;
+      dragColIndex = visualRightCol;
+      dragScale = domScale;
+      dragTablePos = tablePos;
+      dragColWidths = measureTableColumnWidths(table, colCount);
+      lastDelta = 0;
+
+      // Show crisp vertical blue drag guide line
+      const tableRect = table.getBoundingClientRect();
+      guideLine = document.createElement('div');
+      guideLine.style.position = 'fixed';
+      guideLine.style.top = `${tableRect.top}px`;
+      guideLine.style.height = `${tableRect.height}px`;
+      guideLine.style.left = `${rect.right}px`;
+      guideLine.style.width = '2px';
+      guideLine.style.background = '#1D5FA7';
+      guideLine.style.zIndex = '60';
+      guideLine.style.pointerEvents = 'none';
+      document.body.appendChild(guideLine);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragging || !dragTable || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const rawDelta = (touch.clientX - startX) / dragScale;
+      if (Math.abs(rawDelta) > 2) e.preventDefault();
+      const pairSum = dragColWidths[dragColIndex] + dragColWidths[dragColIndex + 1];
+      const clampedW = Math.max(44, Math.min(pairSum - 44, dragColWidths[dragColIndex] + rawDelta));
+      lastDelta = clampedW - dragColWidths[dragColIndex];
+      if (guideLine) {
+        guideLine.style.left = `${startX + lastDelta * dragScale}px`;
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (dragging && dragTableNode && Math.abs(lastDelta) >= 3) {
+        const nextWidths = [...dragColWidths];
+        const pairSum = nextWidths[dragColIndex] + nextWidths[dragColIndex + 1];
+        nextWidths[dragColIndex] = Math.round(nextWidths[dragColIndex] + lastDelta);
+        nextWidths[dragColIndex + 1] = pairSum - nextWidths[dragColIndex];
+        applyTableColumnWidths(dragTablePos, dragTableNode, nextWidths);
+      }
+      cleanup();
+    };
+
+    edDom.addEventListener('touchstart', onTouchStart, { passive: true });
+    edDom.addEventListener('touchmove', onTouchMove, { passive: false });
+    edDom.addEventListener('touchend', onTouchEnd);
+    edDom.addEventListener('touchcancel', cleanup);
+    return () => {
+      cleanup();
+      edDom.removeEventListener('touchstart', onTouchStart);
+      edDom.removeEventListener('touchmove', onTouchMove);
+      edDom.removeEventListener('touchend', onTouchEnd);
+      edDom.removeEventListener('touchcancel', cleanup);
+    };
+  }, [editor, applyTableColumnWidths]);
 
   const handleImageFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -2210,8 +3027,70 @@ export function DocumentEditor({
                   onClick={() => editor?.chain().focus().splitCell().run()}
                 >
                   <Split className="w-3.5 h-3.5" />
-                  <span>Split</span>
+                  <span>Split Cell</span>
                 </RibbonChipBtn>
+
+                <Divider />
+
+                <RibbonChipBtn
+                  label="Narrow active column"
+                  onClick={() => adjustActiveColumnWidth(-24)}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  <span>Col −</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Widen active column"
+                  onClick={() => adjustActiveColumnWidth(24)}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Col +</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Shrink active row height"
+                  onClick={() => adjustActiveRowHeight(-10)}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  <span>Row −</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Increase active row height"
+                  onClick={() => adjustActiveRowHeight(10)}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Row +</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Shrink entire table"
+                  onClick={() => adjustActiveTableSize(-8)}
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  <span>Table −</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Enlarge entire table"
+                  onClick={() => adjustActiveTableSize(8)}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Table +</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Reset table columns, rows, and size"
+                  onClick={autoFitActiveTable}
+                >
+                  <Columns className="w-3.5 h-3.5" />
+                  <span>Auto-Fit</span>
+                </RibbonChipBtn>
+                <RibbonChipBtn
+                  label="Split table into two at this row"
+                  onClick={splitTableAtCursor}
+                >
+                  <SeparatorHorizontal className="w-3.5 h-3.5" />
+                  <span>Split Table</span>
+                </RibbonChipBtn>
+
+                <Divider />
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2844,18 +3723,7 @@ export function DocumentEditor({
                       height: `${pageHeight}px`,
                       marginBottom: idx < pageCount - 1 ? `${PAGE_GAP_PX}px` : '0px',
                     }}
-                  >
-                    <span
-                      className="absolute right-2 flex items-center font-medium text-slate-500 tabular-nums no-print"
-                      style={{
-                        top: `100%`,
-                        height: `${PAGE_GAP_PX}px`,
-                        fontSize: `${Math.min(18, Math.round(11 / Math.max(0.45, viewScale)))}px`,
-                      }}
-                    >
-                      Page {idx + 1}
-                    </span>
-                  </div>
+                  />
                 ))}
               </div>
 
@@ -2880,12 +3748,132 @@ export function DocumentEditor({
                     target === e.currentTarget ||
                     (target && target === editor.view.dom.parentElement)
                   ) {
-                    editor.commands.focus('end');
+                    const edRect = editor.view.dom.getBoundingClientRect();
+                    const rawScale =
+                      editor.view.dom.offsetWidth > 0
+                        ? edRect.width / editor.view.dom.offsetWidth
+                        : 1;
+                    const domScale = rawScale > 0.05 ? rawScale : 1;
+                    const lastChild = editor.view.dom.lastElementChild;
+                    const lastBottom = lastChild?.getBoundingClientRect().bottom ?? 0;
+                    if (e.clientY <= edRect.top + 2) {
+                      editor.commands.focus('start');
+                    } else if (
+                      handleBlankGapClick(e, editor.view.dom as HTMLElement, target)
+                    ) {
+                      return;
+                    } else if (e.clientY >= lastBottom - 2) {
+                      editor.commands.focus('end');
+                    } else {
+                      const clickDocY = (e.clientY - edRect.top) / domScale;
+                      const pageIdx = Math.max(0, Math.floor(clickDocY / stride));
+                      const yOnPage = clickDocY - pageIdx * stride;
+                      const printableHeight = Math.max(96, pageHeight - effTB * 2);
+                      // Use forward bias (+1) near the top of a page so taps never jump up to the previous page
+                      const bias = yOnPage < Math.min(64, printableHeight * 0.15) ? 1 : -1;
+                      const clampedX = Math.max(
+                        edRect.left + 4,
+                        Math.min(edRect.right - 4, e.clientX),
+                      );
+                      const hit = editor.view.posAtCoords({ left: clampedX, top: e.clientY });
+                      if (hit) {
+                        const $pos = editor.state.doc.resolve(
+                          Math.min(hit.pos, editor.state.doc.content.size),
+                        );
+                        editor.view.dispatch(
+                          editor.state.tr.setSelection(TextSelection.near($pos, bias)),
+                        );
+                        if (!editor.isFocused) editor.view.focus();
+                      }
+                    }
                   }
                 }}
               >
                 <EditorContent editor={editor} />
               </div>
+
+              {/* Clean page-seam margin & desk-gap masks so split table vertical borders never cross margins or gaps */}
+              {columns === 1 ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0 z-20 doc-page-seam-mask no-print"
+                >
+                  {Array.from({ length: pageCount }).map((_, idx) => {
+                    const sheetBottom = idx * stride + pageHeight;
+                    const isLast = idx === pageCount - 1;
+                    return (
+                      <Fragment key={idx}>
+                        {/* Bottom margin mask of Page idx */}
+                        {effTB > 2 && (
+                          <div
+                            className="absolute bg-white doc-page-margin-mask"
+                            style={{
+                              top: `${sheetBottom - effTB}px`,
+                              left: '1px',
+                              right: '1px',
+                              height: `${Math.max(0, effTB - 1)}px`,
+                            }}
+                          />
+                        )}
+                        {!isLast && (
+                          <>
+                            {/* Gray desk gap mask between Page idx and Page idx + 1 */}
+                            <div
+                              className="absolute bg-[#E6EBF1] doc-desk-gap-mask border-t border-b border-slate-300/80 flex items-center justify-end pr-2"
+                              style={{
+                                top: `${sheetBottom - 1}px`,
+                                left: '0px',
+                                right: '0px',
+                                height: `${PAGE_GAP_PX + 2}px`,
+                              }}
+                            >
+                              <span
+                                className="font-medium text-slate-500 tabular-nums"
+                                style={{
+                                  fontSize: `${Math.min(18, Math.round(11 / Math.max(0.45, viewScale)))}px`,
+                                }}
+                              >
+                                Page {idx + 1}
+                              </span>
+                            </div>
+                            {/* Top margin mask of Page idx + 1 */}
+                            {effTB > 2 && (
+                              <div
+                                className="absolute bg-white doc-page-margin-mask"
+                                style={{
+                                  top: `${sheetBottom + PAGE_GAP_PX + 1}px`,
+                                  left: '1px',
+                                  right: '1px',
+                                  height: `${Math.max(0, effTB - 1)}px`,
+                                }}
+                              />
+                            )}
+                          </>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0 z-20 no-print"
+                >
+                  {Array.from({ length: Math.max(0, pageCount - 1) }).map((_, idx) => (
+                    <span
+                      key={idx}
+                      className="absolute right-2 flex items-center font-medium text-slate-500 tabular-nums"
+                      style={{
+                        top: `${idx * stride + pageHeight}px`,
+                        height: `${PAGE_GAP_PX}px`,
+                        fontSize: `${Math.min(18, Math.round(11 / Math.max(0.45, viewScale)))}px`,
+                      }}
+                    >
+                      Page {idx + 1}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : (

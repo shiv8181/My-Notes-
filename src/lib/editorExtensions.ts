@@ -1,6 +1,7 @@
 import { Extension, Node, mergeAttributes } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Table, TableRow } from '@tiptap/extension-table';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -443,6 +444,7 @@ export const PaginationDecorations = Extension.create({
                         el.className = 'pm-page-gap';
                         el.setAttribute('aria-hidden', 'true');
                         el.contentEditable = 'false';
+                        el.dataset.gapPos = String(g.pos);
                         el.style.height = `${precise}px`;
                         return el;
                       },
@@ -470,6 +472,102 @@ export const PaginationDecorations = Extension.create({
         },
       }),
     ];
+  },
+});
+
+export const trailingParagraphPluginKey = new PluginKey('trailingParagraph');
+
+/**
+ * Ensures the document never ends with a bare `table` node with no writable line below it.
+ * Whenever a paste or edit leaves a table as the last child, appends one empty paragraph
+ * so tapping below the table always places the cursor cleanly beneath it.
+ */
+export const TrailingParagraph = Extension.create({
+  name: 'trailingParagraph',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: trailingParagraphPluginKey,
+        appendTransaction(_transactions, _oldState, newState) {
+          const last = newState.doc.lastChild;
+          if (!last || last.type.name !== 'table') return null;
+          const paragraphType = newState.schema.nodes.paragraph;
+          if (!paragraphType) return null;
+          const tr = newState.tr.insert(newState.doc.content.size, paragraphType.create());
+          return tr;
+        },
+      }),
+    ];
+  },
+});
+
+/**
+ * Parses and normalizes safe inline resize styles (`max-width: X%` and `font-size: Y%`)
+ * so TableView keeps whole-table scaling intact across saves, reloads, print, and sync.
+ */
+function parseTableResizeStyle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const parts: string[] = [];
+  const maxWidthMatch = raw.match(/max-width\s*:\s*([\d.]+)%/i);
+  if (maxWidthMatch) {
+    const pct = Math.max(55, Math.min(100, Math.round(parseFloat(maxWidthMatch[1]))));
+    if (pct < 100) parts.push(`max-width: ${pct}%`);
+  }
+  const fontSizeMatch = raw.match(/font-size\s*:\s*([\d.]+)%/i);
+  if (fontSizeMatch) {
+    const pct = Math.max(60, Math.min(125, Math.round(parseFloat(fontSizeMatch[1]))));
+    if (pct !== 100) parts.push(`font-size: ${pct}%`);
+  }
+  return parts.length > 0 ? parts.join('; ') : null;
+}
+
+export const ResizableTable = Table.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      style: {
+        default: null,
+        parseHTML: (element) => parseTableResizeStyle(element.getAttribute('style')),
+        renderHTML: (attributes) => {
+          const clean = parseTableResizeStyle(attributes.style as string | null);
+          return clean ? { style: clean } : {};
+        },
+      },
+    };
+  },
+});
+
+function parseRowHeightStyle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const match = raw.match(/(?:min-)?height\s*:\s*([\d.]+)px/i);
+  if (!match) return null;
+  const px = Math.max(20, Math.min(480, Math.round(parseFloat(match[1]))));
+  return `height: ${px}px`;
+}
+
+export const ResizableTableRow = TableRow.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      style: {
+        default: null,
+        parseHTML: (element) => {
+          const fromStyle = parseRowHeightStyle(element.getAttribute('style'));
+          if (fromStyle) return fromStyle;
+          const hAttr = element.getAttribute('height');
+          if (hAttr && /^\d+$/.test(hAttr.trim())) {
+            const px = Math.max(20, Math.min(480, Math.round(parseFloat(hAttr))));
+            return `height: ${px}px`;
+          }
+          return null;
+        },
+        renderHTML: (attributes) => {
+          const clean = parseRowHeightStyle(attributes.style as string | null);
+          return clean ? { style: clean } : {};
+        },
+      },
+    };
   },
 });
 

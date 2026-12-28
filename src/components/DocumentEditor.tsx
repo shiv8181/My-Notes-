@@ -29,6 +29,7 @@ import {
   Columns2,
   Download,
   FileDown,
+  FilePlus2,
   FileText,
   Highlighter,
   History,
@@ -670,11 +671,41 @@ export function DocumentEditor({
 
           // Tapped in the blank space at the bottom of Page N (above bottom margin)
           if (clickDocY <= pagePrintableBottom + 4) {
-            const before = $gap.nodeBefore;
+            // If the gap widget sits right after an explicit hidden pageBreak (<hr>),
+            // insert new lines *before* that pageBreak so they stay on Page N (e.g. a blank page
+            // created with Add Page) instead of landing after the break on Page N+1.
+            let insertPos = gapPos;
+            let $insertRef = $gap;
+            let contentPrevEl = prevEl;
+            let contentHasPrev = hasPrev;
+            if ($insertRef.nodeBefore && $insertRef.nodeBefore.type.name === 'pageBreak') {
+              insertPos = Math.max(0, gapPos - $insertRef.nodeBefore.nodeSize);
+              $insertRef = editor.state.doc.resolve(insertPos);
+              const candidate = contentPrevEl?.previousElementSibling as HTMLElement | null;
+              if (candidate && !candidate.classList.contains('pm-page-gap')) {
+                contentPrevEl = candidate;
+                contentHasPrev = true;
+              } else {
+                contentPrevEl = null;
+                contentHasPrev = false;
+              }
+            }
+
+            const effectivePrevBottomDocY = contentHasPrev
+              ? (contentPrevEl!.getBoundingClientRect().bottom - editorRect.top) / domScale
+              : prevBottomDocY;
+            const effectivePrevMB = contentHasPrev
+              ? parseFloat(window.getComputedStyle(contentPrevEl!).marginBottom) || 0
+              : prevMB;
+
+            const before = $insertRef.nodeBefore;
             const hasEmptyLineAbove = Boolean(
               before && before.type.name === 'paragraph' && before.content.size === 0,
             );
-            const startDocY = Math.max(prevBottomDocY + prevMB, gapTopDocY);
+            const startDocY =
+              insertPos !== gapPos
+                ? effectivePrevBottomDocY + effectivePrevMB
+                : Math.max(effectivePrevBottomDocY + effectivePrevMB, gapTopDocY);
             const availableAfterPrev = pagePrintableBottom - startDocY;
             const maxFittingLines =
               availableAfterPrev < lineHeightPx + 1
@@ -682,9 +713,9 @@ export function DocumentEditor({
                 : Math.floor((availableAfterPrev - lineHeightPx) / lineStepPx) + 1;
 
             // Tapped right on/adjacent to an already-empty line directly above the gap
-            if (hasEmptyLineAbove && clickDocY <= prevBottomDocY + lineStepPx * 0.45) {
+            if (hasEmptyLineAbove && clickDocY <= effectivePrevBottomDocY + lineStepPx * 0.45) {
               const tr = editor.state.tr.setSelection(
-                TextSelection.create(editor.state.doc, gapPos - 1),
+                TextSelection.create(editor.state.doc, insertPos - 1),
               );
               editor.view.dispatch(tr);
               focusIfNeeded();
@@ -704,8 +735,8 @@ export function DocumentEditor({
               const pNodes = Array.from({ length: linesToInsert }, () =>
                 editor.state.schema.nodes.paragraph.create(),
               );
-              const tr = editor.state.tr.insert(gapPos, pNodes);
-              tr.setSelection(TextSelection.create(tr.doc, gapPos + linesToInsert * 2 - 1));
+              const tr = editor.state.tr.insert(insertPos, pNodes);
+              tr.setSelection(TextSelection.create(tr.doc, insertPos + linesToInsert * 2 - 1));
               editor.view.dispatch(tr);
               focusIfNeeded();
               // Run synchronously so the `side: -1` gap widget never stays above the new <p>
@@ -861,6 +892,13 @@ export function DocumentEditor({
       downY = clientY;
       downInBlankGap = isInBlankGapZone(clientY, target);
     };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (isInBlankGapZone(e.clientY, target)) {
+        downInBlankGap = true;
+        e.preventDefault();
+      }
+    };
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       recordDown(e.clientX, e.clientY, target);
@@ -890,10 +928,12 @@ export function DocumentEditor({
       handleBlankGapClick(e, edDom, target);
     };
 
+    edDom.addEventListener('pointerdown', onPointerDown, true);
     edDom.addEventListener('mousedown', onMouseDown, true);
     edDom.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
     edDom.addEventListener('click', onClick, true);
     return () => {
+      edDom.removeEventListener('pointerdown', onPointerDown, true);
       edDom.removeEventListener('mousedown', onMouseDown, true);
       edDom.removeEventListener('touchstart', onTouchStart, true);
       edDom.removeEventListener('click', onClick, true);
@@ -1811,6 +1851,204 @@ export function DocumentEditor({
     flashToast('Table reset to auto-fit');
   };
 
+  const handleAddPage = () => {
+    if (!editor || editor.isDestroyed) return;
+    const { state, view } = editor;
+    const { pageBreak, paragraph } = state.schema.nodes;
+    if (!pageBreak || !paragraph) return;
+
+    const edDom = view.dom as HTMLElement;
+    const edRect = edDom.getBoundingClientRect();
+    const rawScale = edDom.offsetWidth > 0 ? edRect.width / edDom.offsetWidth : 1;
+    const domScale = rawScale > 0.05 ? rawScale : 1;
+    const pageOfY = (docY: number) => Math.max(0, Math.floor(Math.max(0, docY + 8) / stride));
+
+    // Determine which page the cursor is currently on (0-indexed)
+    let curPageIdx = Math.max(0, currentPage - 1);
+    if (viewMode === 'print' && columns === 1) {
+      try {
+        const curCoords = view.coordsAtPos(state.selection.from);
+        const curDocY = (curCoords.top - edRect.top) / domScale;
+        if (Number.isFinite(curDocY)) {
+          curPageIdx = pageOfY(curDocY);
+        }
+      } catch {
+        // Keep currentPage fallback
+      }
+    }
+
+    const scrollNewPageIntoView = () => {
+      window.requestAnimationFrame(() => {
+        try {
+          const coords = editor.view.coordsAtPos(editor.state.selection.from);
+          const scroller = canvasRef.current;
+          if (scroller && coords) {
+            const scrollerRect = scroller.getBoundingClientRect();
+            if (coords.top < scrollerRect.top + 24 || coords.bottom > scrollerRect.bottom - 24) {
+              scroller.scrollTop += coords.top - scrollerRect.top - 56;
+            }
+          }
+        } catch {
+          // Ignore coordinate lookup errors
+        }
+      });
+    };
+
+    // In Print Layout (single column), find the exact boundary right below curPageIdx
+    // — including splitting a tall table or list if it spans across curPageIdx -> curPageIdx + 1.
+    let insertPos = state.doc.content.size;
+    if (viewMode === 'print' && columns === 1) {
+      let resolved = false;
+      type PmNode = ReturnType<typeof state.doc.child>;
+
+      state.doc.forEach((node, pos) => {
+        if (resolved) return;
+        const dom = view.nodeDOM(pos);
+        if (!(dom instanceof HTMLElement)) return;
+        const rect = dom.getBoundingClientRect();
+        const topDocY = (rect.top - edRect.top) / domScale;
+        const nodeTopPage = pageOfY(topDocY);
+
+        if (nodeTopPage > curPageIdx) {
+          insertPos = pos;
+          resolved = true;
+          return;
+        }
+
+        const bottomDocY = (rect.bottom - edRect.top) / domScale;
+        const nodeBottomPage = pageOfY(bottomDocY - 12);
+        if (nodeBottomPage <= curPageIdx) return;
+
+        // Block spans from curPageIdx onto a later page: split cleanly between items/rows
+        if (node.type.name === 'table' && node.childCount > 1) {
+          let splitRowIdx = -1;
+          node.forEach((_rowNode, rowOffset, idx) => {
+            if (splitRowIdx >= 0 || idx === 0) return;
+            const rowDom = view.nodeDOM(pos + 1 + rowOffset);
+            if (!(rowDom instanceof HTMLElement)) return;
+            let rowTopScreen = rowDom.getBoundingClientRect().top;
+            const gappedCell = rowDom.querySelector('[data-pm-cell-gap]') as HTMLElement | null;
+            if (gappedCell) {
+              const tdGap =
+                parseFloat(window.getComputedStyle(gappedCell).getPropertyValue('--pm-td-gap')) || 0;
+              rowTopScreen += tdGap * domScale;
+            }
+            const rowTopDocY = (rowTopScreen - edRect.top) / domScale;
+            if (pageOfY(rowTopDocY) > curPageIdx) {
+              splitRowIdx = idx;
+            }
+          });
+          if (splitRowIdx > 0 && splitRowIdx < node.childCount) {
+            const rowsBefore: PmNode[] = [];
+            const rowsAfter: PmNode[] = [];
+            node.forEach((r, _o, idx) => {
+              if (idx < splitRowIdx) rowsBefore.push(r);
+              else rowsAfter.push(r);
+            });
+            const topTable = node.type.create(node.attrs, rowsBefore);
+            const bottomTable = node.type.create(node.attrs, rowsAfter);
+            const lead = pageBreak.create();
+            const firstLine = paragraph.create();
+            const trail = pageBreak.create();
+            const tr = state.tr.replaceWith(pos, pos + node.nodeSize, [
+              topTable,
+              lead,
+              firstLine,
+              trail,
+              bottomTable,
+            ]);
+            tr.setSelection(TextSelection.create(tr.doc, pos + topTable.nodeSize + lead.nodeSize + 1));
+            view.dispatch(tr);
+            view.focus();
+            runPaginateRef.current();
+            scrollNewPageIntoView();
+            flashToast(`Added blank page ${curPageIdx + 2}`);
+            resolved = true;
+            insertPos = -1;
+            return;
+          }
+        }
+
+        if (
+          (node.type.name === 'bulletList' || node.type.name === 'orderedList') &&
+          node.childCount > 1
+        ) {
+          let splitLiIdx = -1;
+          node.forEach((_liNode, liOffset, idx) => {
+            if (splitLiIdx >= 0 || idx === 0) return;
+            const liDom = view.nodeDOM(pos + 1 + liOffset);
+            if (!(liDom instanceof HTMLElement)) return;
+            const liTopDocY = (liDom.getBoundingClientRect().top - edRect.top) / domScale;
+            if (pageOfY(liTopDocY) > curPageIdx) {
+              splitLiIdx = idx;
+            }
+          });
+          if (splitLiIdx > 0 && splitLiIdx < node.childCount) {
+            const itemsBefore: PmNode[] = [];
+            const itemsAfter: PmNode[] = [];
+            node.forEach((item, _o, idx) => {
+              if (idx < splitLiIdx) itemsBefore.push(item);
+              else itemsAfter.push(item);
+            });
+            const topList = node.type.create(node.attrs, itemsBefore);
+            const bottomList = node.type.create(node.attrs, itemsAfter);
+            const lead = pageBreak.create();
+            const firstLine = paragraph.create();
+            const trail = pageBreak.create();
+            const tr = state.tr.replaceWith(pos, pos + node.nodeSize, [
+              topList,
+              lead,
+              firstLine,
+              trail,
+              bottomList,
+            ]);
+            tr.setSelection(TextSelection.create(tr.doc, pos + topList.nodeSize + lead.nodeSize + 1));
+            view.dispatch(tr);
+            view.focus();
+            runPaginateRef.current();
+            scrollNewPageIntoView();
+            flashToast(`Added blank page ${curPageIdx + 2}`);
+            resolved = true;
+            insertPos = -1;
+            return;
+          }
+        }
+      });
+
+      if (insertPos < 0) return;
+    } else {
+      const { $from } = state.selection;
+      insertPos = $from.depth >= 1 ? $from.after(1) : state.doc.content.size;
+    }
+
+    const $insert = state.doc.resolve(Math.min(insertPos, state.doc.content.size));
+    const hasFollowingContent = insertPos < state.doc.content.size;
+    const needsLeadBreak = !$insert.nodeBefore || $insert.nodeBefore.type.name !== 'pageBreak';
+    const needsTrailBreak =
+      hasFollowingContent && (!$insert.nodeAfter || $insert.nodeAfter.type.name !== 'pageBreak');
+
+    const nodesToInsert = [];
+    let caretOffset = 1;
+    if (needsLeadBreak) {
+      const lead = pageBreak.create();
+      nodesToInsert.push(lead);
+      caretOffset += lead.nodeSize;
+    }
+    const firstLine = paragraph.create();
+    nodesToInsert.push(firstLine);
+    if (needsTrailBreak) {
+      nodesToInsert.push(pageBreak.create());
+    }
+
+    const tr = state.tr.insert(insertPos, nodesToInsert);
+    tr.setSelection(TextSelection.create(tr.doc, insertPos + caretOffset));
+    view.dispatch(tr);
+    view.focus();
+    runPaginateRef.current();
+    scrollNewPageIntoView();
+    flashToast(`Added blank page ${curPageIdx + 2}`);
+  };
+
   const splitTableAtCursor = () => {
     if (!editor || editor.isDestroyed) return;
     const info = getActiveTableInfo();
@@ -2716,15 +2954,9 @@ export function DocumentEditor({
                   <Minus className="w-4 h-4" />
                   <span>Divider</span>
                 </RibbonChipBtn>
-                <RibbonChipBtn
-                  label="Page Break"
-                  onClick={() => {
-                    editor?.chain().focus().insertPageBreak().run();
-                    schedulePaginate();
-                  }}
-                >
-                  <SeparatorHorizontal className="w-4 h-4" />
-                  <span>Page Break</span>
+                <RibbonChipBtn label="Add Page" onClick={handleAddPage}>
+                  <FilePlus2 className="w-4 h-4" />
+                  <span>Add Page</span>
                 </RibbonChipBtn>
                 <RibbonChipBtn label="Date" onClick={handleInsertDateStamp}>
                   <Calendar className="w-4 h-4" />
@@ -3741,6 +3973,62 @@ export function DocumentEditor({
                   fontSize: `${baseFontSize}px`,
                   minHeight: `${stackHeight}px`,
                 }}
+                onPointerDown={(e) => {
+                  if (!editor || columns !== 1) return;
+                  const target = e.target as HTMLElement | null;
+                  if (
+                    target === e.currentTarget ||
+                    (target && target === editor.view.dom.parentElement)
+                  ) {
+                    const edRect = editor.view.dom.getBoundingClientRect();
+                    const rawScale =
+                      editor.view.dom.offsetWidth > 0
+                        ? edRect.width / editor.view.dom.offsetWidth
+                        : 1;
+                    const domScale = rawScale > 0.05 ? rawScale : 1;
+                    const clickDocY = (e.clientY - edRect.top) / domScale;
+                    const pageIdx = Math.max(0, Math.floor(clickDocY / stride));
+                    const yOnPage = clickDocY - pageIdx * stride;
+                    const printableHeight = Math.max(96, pageHeight - effTB * 2);
+                    const lastChild = editor.view.dom.lastElementChild;
+                    const lastBottom = lastChild?.getBoundingClientRect().bottom ?? 0;
+                    if (
+                      yOnPage > printableHeight + 4 ||
+                      (e.clientY > edRect.top + 2 && e.clientY > lastBottom - 1)
+                    ) {
+                      e.preventDefault();
+                    }
+                  }
+                }}
+                onMouseDown={(e) => {
+                  if (!editor || columns !== 1) return;
+                  const target = e.target as HTMLElement | null;
+                  if (
+                    target === e.currentTarget ||
+                    (target && target === editor.view.dom.parentElement)
+                  ) {
+                    const edRect = editor.view.dom.getBoundingClientRect();
+                    const rawScale =
+                      editor.view.dom.offsetWidth > 0
+                        ? edRect.width / editor.view.dom.offsetWidth
+                        : 1;
+                    const domScale = rawScale > 0.05 ? rawScale : 1;
+                    const clickDocY = (e.clientY - edRect.top) / domScale;
+                    const pageIdx = Math.max(0, Math.floor(clickDocY / stride));
+                    const yOnPage = clickDocY - pageIdx * stride;
+                    const printableHeight = Math.max(96, pageHeight - effTB * 2);
+                    const lastChild = editor.view.dom.lastElementChild;
+                    const lastBottom = lastChild?.getBoundingClientRect().bottom ?? 0;
+                    // Block browser focus & 1-second blinking caret on non-writable margins,
+                    // desk gaps, or blank regions handled by handleBlankGapClick.
+                    if (
+                      yOnPage > printableHeight + 4 ||
+                      (e.clientY > edRect.top + 2 && e.clientY > lastBottom - 1)
+                    ) {
+                      e.preventDefault();
+                    }
+                  }
+                }}
                 onClick={(e) => {
                   if (!editor) return;
                   const target = e.target as HTMLElement | null;
@@ -3754,10 +4042,20 @@ export function DocumentEditor({
                         ? edRect.width / editor.view.dom.offsetWidth
                         : 1;
                     const domScale = rawScale > 0.05 ? rawScale : 1;
+                    const clickDocY = (e.clientY - edRect.top) / domScale;
+                    const pageIdx = Math.max(0, Math.floor(clickDocY / stride));
+                    const yOnPage = clickDocY - pageIdx * stride;
+                    const printableHeight = Math.max(96, pageHeight - effTB * 2);
                     const lastChild = editor.view.dom.lastElementChild;
                     const lastBottom = lastChild?.getBoundingClientRect().bottom ?? 0;
                     if (e.clientY <= edRect.top + 2) {
                       editor.commands.focus('start');
+                    } else if (columns === 1 && yOnPage > printableHeight + 4) {
+                      // Non-writable bottom margin, desk gap, or top margin of Page 2+:
+                      // ignore silently with zero blinking caret or focus jump.
+                      e.preventDefault();
+                      e.stopPropagation();
+                      return;
                     } else if (
                       handleBlankGapClick(e, editor.view.dom as HTMLElement, target)
                     ) {
@@ -3765,10 +4063,6 @@ export function DocumentEditor({
                     } else if (e.clientY >= lastBottom - 2) {
                       editor.commands.focus('end');
                     } else {
-                      const clickDocY = (e.clientY - edRect.top) / domScale;
-                      const pageIdx = Math.max(0, Math.floor(clickDocY / stride));
-                      const yOnPage = clickDocY - pageIdx * stride;
-                      const printableHeight = Math.max(96, pageHeight - effTB * 2);
                       // Use forward bias (+1) near the top of a page so taps never jump up to the previous page
                       const bias = yOnPage < Math.min(64, printableHeight * 0.15) ? 1 : -1;
                       const clampedX = Math.max(

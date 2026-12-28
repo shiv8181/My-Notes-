@@ -277,7 +277,7 @@
 
 .doc-editor hr[style*="break-after"]::after,
 .doc-editor hr[style*="page-break-after"]::after {
-  content: "Page Break";
+  content: "New Page";
   position: absolute;
   top: -9px;
   left: 50%;
@@ -289,6 +289,23 @@
   font-weight: 600;
   letter-spacing: 0.04em;
   padding: 0 8px;
+}
+
+/* In Print Layout separate A4 sheets already show the new page cleanly —
+   hide the internal break line while keeping the node active for pagination & printing. */
+.doc-editor-paged .doc-editor hr[style*="break-after"],
+.doc-editor-paged .doc-editor hr[style*="page-break-after"] {
+  border: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  height: 0 !important;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.doc-editor-paged .doc-editor hr[style*="break-after"]::after,
+.doc-editor-paged .doc-editor hr[style*="page-break-after"]::after {
+  display: none !important;
 }
 
 .doc-editor img {

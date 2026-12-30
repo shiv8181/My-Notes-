@@ -65,12 +65,14 @@ import {
   saveStorageLocationConfig,
   syncAllDocumentsToLocation,
 } from './lib/fileSync';
-import { LIMITS } from './types';
+import { LIMITS, loadHeadingLabels, saveHeadingLabels } from './types';
 import type {
   DocFileType,
+  DocHeadingItem,
   DocumentRevision,
   Folder,
   GoogleAccountInfo,
+  HeadingLabels,
   NavTab,
   NoteDocument,
   NoteTemplate,
@@ -156,6 +158,35 @@ function WorkspaceApp() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [focusMode, setFocusMode] = useState(false);
+  const [docHeadings, setDocHeadings] = useState<DocHeadingItem[]>([]);
+  const [activeHeadingPos, setActiveHeadingPos] = useState<number | null>(null);
+  const [outlineOpenInDrawer, setOutlineOpenInDrawer] = useState(false);
+  const [jumpToHeadingRequest, setJumpToHeadingRequest] = useState<{
+    pos: number;
+    nonce: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!activeDocId) {
+      setDocHeadings([]);
+      setActiveHeadingPos(null);
+      setOutlineOpenInDrawer(false);
+      setJumpToHeadingRequest(null);
+    }
+  }, [activeDocId]);
+
+  const handleHeadingsChange = useCallback(
+    (headings: DocHeadingItem[], activePos: number | null) => {
+      setDocHeadings(headings);
+      setActiveHeadingPos(activePos);
+    },
+    [],
+  );
+
+  const [headingLabels, setHeadingLabels] = useState<HeadingLabels>(() => loadHeadingLabels());
+  const handleChangeHeadingLabels = useCallback((next: HeadingLabels) => {
+    setHeadingLabels(saveHeadingLabels(next));
+  }, []);
 
   const [modal, setModal] = useState<ModalState>(null);
   const [contextTarget, setContextTarget] = useState<ContextTarget | null>(null);
@@ -979,6 +1010,14 @@ function WorkspaceApp() {
     onDeleteDocument: (docItem: NoteDocument) => setModal({ type: 'deleteDoc', doc: docItem }),
     onTogglePinDocument: (docItem: NoteDocument) => void handlePinDoc(docItem),
     isEditorOpen: Boolean(activeDoc),
+    docHeadings,
+    activeHeadingPos,
+    headingLabels,
+    outlineActive: outlineOpenInDrawer && Boolean(activeDoc),
+    onSelectOutlineTab: () => setOutlineOpenInDrawer((prev) => !prev),
+    onExitOutlineTab: () => setOutlineOpenInDrawer(false),
+    onSelectHeading: (pos: number) =>
+      setJumpToHeadingRequest({ pos, nonce: Date.now() }),
     syncState,
     googleEmail: googleAccount?.email || null,
     onOpenConflicts: () => setConflictModalState({ open: true, tab: 'conflicts' }),
@@ -1170,6 +1209,10 @@ function WorkspaceApp() {
               onOpenHistory={() => setConflictModalState({ open: true, tab: 'history' })}
               conflictCount={conflicts.length}
               onOpenConflicts={() => setConflictModalState({ open: true, tab: 'conflicts' })}
+              onHeadingsChange={handleHeadingsChange}
+              jumpToHeadingRequest={jumpToHeadingRequest}
+              headingLabels={headingLabels}
+              onChangeHeadingLabels={handleChangeHeadingLabels}
             />
           ) : dataLoading ? (
             <div className="max-w-4xl mx-auto px-6 py-10 space-y-4">

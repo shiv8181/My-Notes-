@@ -87,6 +87,36 @@
   color: #1E293B;
 }
 
+.doc-editor h4 {
+  font-size: 1.02em;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 0.44em;
+  margin-bottom: 0.16em;
+  color: #27364A;
+}
+
+.doc-editor h5 {
+  font-size: 0.94em;
+  font-weight: 600;
+  line-height: 1.32;
+  margin-top: 0.38em;
+  margin-bottom: 0.14em;
+  color: #334155;
+  letter-spacing: 0.01em;
+}
+
+.doc-editor h6 {
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.34;
+  margin-top: 0.34em;
+  margin-bottom: 0.12em;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
 .doc-editor p {
   margin-top: 0;
   margin-bottom: 0.32em;
@@ -867,13 +897,34 @@ html.dark .doc-reading-surface .doc-editor td {
 html.dark .print-paper .doc-editor h1,
 html.dark .print-paper .doc-editor h2,
 html.dark .print-paper .doc-editor h3,
+html.dark .print-paper .doc-editor h4,
+html.dark .print-paper .doc-editor h5,
+html.dark .print-paper .doc-editor h6,
 html.dark .print-paper .doc-editor th,
 html.dark .doc-reading-surface .doc-editor h1,
 html.dark .doc-reading-surface .doc-editor h2,
 html.dark .doc-reading-surface .doc-editor h3,
+html.dark .doc-reading-surface .doc-editor h4,
+html.dark .doc-reading-surface .doc-editor h5,
+html.dark .doc-reading-surface .doc-editor h6,
 html.dark .doc-reading-surface .doc-editor th {
   color: #130F0B;
 }
+
+/* Outline / Text Style Heading Category Badges (Light + Dark) */
+.outline-badge-1 { background-color: rgba(19, 28, 43, 0.09); color: #131C2B; }
+.outline-badge-2 { background-color: rgba(194, 138, 32, 0.15); color: #9A6D17; }
+.outline-badge-3 { background-color: rgba(29, 95, 167, 0.12); color: #1D5FA7; }
+.outline-badge-4 { background-color: rgba(5, 150, 105, 0.12); color: #047857; }
+.outline-badge-5 { background-color: rgba(109, 40, 217, 0.11); color: #6D28D9; }
+.outline-badge-6 { background-color: rgba(71, 85, 105, 0.13); color: #475569; }
+
+html.dark .outline-badge-1 { background-color: rgba(226, 232, 240, 0.14); color: #E2E8F0; }
+html.dark .outline-badge-2 { background-color: rgba(212, 154, 42, 0.22); color: #F0C46B; }
+html.dark .outline-badge-3 { background-color: rgba(96, 165, 250, 0.18); color: #93C5FD; }
+html.dark .outline-badge-4 { background-color: rgba(52, 211, 153, 0.16); color: #6EE7B7; }
+html.dark .outline-badge-5 { background-color: rgba(167, 139, 250, 0.18); color: #C4B5FD; }
+html.dark .outline-badge-6 { background-color: rgba(148, 163, 184, 0.18); color: #CBD5E1; }
 
 html.dark .print-paper .doc-editor a,
 html.dark .doc-reading-surface .doc-editor a {

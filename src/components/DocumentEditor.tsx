@@ -45,6 +45,7 @@ import {
   PaintBucket,
   PanelLeft,
   Pause,
+  Pencil,
   Play,
   Plus,
   Quote,
@@ -52,6 +53,7 @@ import {
   RectangleVertical,
   Redo2,
   RemoveFormatting,
+  RotateCcw,
   Rows,
   Save,
   Search,
@@ -74,11 +76,14 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import {
+  DEFAULT_HEADING_LABELS,
   EDITOR_FONTS,
   FONT_SIZE_PRESETS,
   LIMITS,
   MARGIN_PRESETS,
   type DocFileType,
+  type DocHeadingItem,
+  type HeadingLabels,
   type MarginPresetId,
   type NoteDocument,
   type PageColumns,
@@ -143,7 +148,7 @@ type PopoverKind =
   | 'margins'
   | 'zoom';
 
-type TextStyleTag = 'p' | 'h1' | 'h2' | 'h3';
+type TextStyleTag = 'p' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
 
 interface ActivePopover {
   kind: PopoverKind;
@@ -180,18 +185,26 @@ interface DocumentEditorProps {
   onOpenHistory?: () => void;
   conflictCount?: number;
   onOpenConflicts?: () => void;
+  onHeadingsChange?: (headings: DocHeadingItem[], activeHeadingPos: number | null) => void;
+  jumpToHeadingRequest?: { pos: number; nonce: number } | null;
+  headingLabels?: HeadingLabels;
+  onChangeHeadingLabels?: (labels: HeadingLabels) => void;
 }
 
 const TEXT_STYLE_OPTIONS: {
   tag: TextStyleTag;
+  level: number | null;
   label: string;
   shortLabel: string;
   className: string;
 }[] = [
-  { tag: 'p', label: 'Normal', shortLabel: 'Normal', className: 'text-xs font-normal text-slate-800' },
-  { tag: 'h1', label: 'Heading 1', shortLabel: 'H1', className: 'text-base font-bold text-[#0F172A]' },
-  { tag: 'h2', label: 'Heading 2', shortLabel: 'H2', className: 'text-sm font-bold text-[#162338]' },
-  { tag: 'h3', label: 'Heading 3', shortLabel: 'H3', className: 'text-xs font-semibold text-[#1E293B]' },
+  { tag: 'p', level: null, label: 'Normal', shortLabel: 'Normal', className: 'text-xs font-normal text-slate-800' },
+  { tag: 'h1', level: 1, label: 'Heading 1', shortLabel: 'H1', className: 'text-[15px] font-bold text-[#0F172A]' },
+  { tag: 'h2', level: 2, label: 'Heading 2', shortLabel: 'H2', className: 'text-[13.5px] font-bold text-[#162338]' },
+  { tag: 'h3', level: 3, label: 'Heading 3', shortLabel: 'H3', className: 'text-[12.5px] font-semibold text-[#1E293B]' },
+  { tag: 'h4', level: 4, label: 'Heading 4', shortLabel: 'H4', className: 'text-xs font-semibold text-[#27364A]' },
+  { tag: 'h5', level: 5, label: 'Heading 5', shortLabel: 'H5', className: 'text-[11.5px] font-semibold text-[#334155]' },
+  { tag: 'h6', level: 6, label: 'Heading 6', shortLabel: 'H6', className: 'text-[11px] font-semibold uppercase tracking-wide text-[#475569]' },
 ];
 
 const TEXT_COLORS = [
@@ -339,6 +352,10 @@ export function DocumentEditor({
   onOpenHistory,
   conflictCount = 0,
   onOpenConflicts,
+  onHeadingsChange,
+  jumpToHeadingRequest,
+  headingLabels = DEFAULT_HEADING_LABELS,
+  onChangeHeadingLabels,
 }: DocumentEditorProps) {
   const initialLayout = useMemo(() => loadDocLayoutPref(documentItem.id), [documentItem.id]);
   const [title, setTitle] = useState(documentItem.title);
@@ -374,6 +391,8 @@ export function DocumentEditor({
 
   // Floating popovers & dialogs
   const [activePopover, setActivePopover] = useState<ActivePopover | null>(null);
+  const [editingHeadingLabels, setEditingHeadingLabels] = useState(false);
+  const [headingLabelDrafts, setHeadingLabelDrafts] = useState<HeadingLabels>(headingLabels);
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
   const [imageUrlInput, setImageUrlInput] = useState('');
@@ -397,6 +416,13 @@ export function DocumentEditor({
   const docIdRef = useRef(documentItem.id);
   const latestHtmlRef = useRef<string>(documentItem.contentHtml || '<p></p>');
   const isDirtyRef = useRef(false);
+  const onHeadingsChangeRef = useRef(onHeadingsChange);
+  const lastHeadingsSigRef = useRef<string>('');
+  const lastActiveHeadingPosRef = useRef<number | null>(null);
+  const lastJumpNonceRef = useRef<number | null>(null);
+  const emitHeadingsRef = useRef<
+    (ed: NonNullable<ReturnType<typeof useEditor>>, force?: boolean) => void
+  >(() => {});
 
   // True A4 page geometry (794×1123 portrait or 1123×794 landscape) scaled visually
   // to fit narrow phones & tablets just like Google Docs / Word Print Layout.
@@ -468,7 +494,7 @@ export function DocumentEditor({
   const extensions = useMemo(
     () => [
       StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
+        heading: { levels: [1, 2, 3, 4, 5, 6] },
         link: {
           openOnClick: false,
           autolink: true,
@@ -538,6 +564,88 @@ export function DocumentEditor({
         window.setTimeout(() => schedulePaginateRef.current(), 80);
         return true;
       },
+      handleKeyDown: (view, event) => {
+        if (event.key !== 'Backspace' && event.key !== 'Delete') return false;
+        const { state } = view;
+        const { selection, doc } = state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph') return false;
+
+        if (event.key === 'Backspace' && $from.parentOffset === 0 && $from.parent.content.size === 0) {
+          // Walk backwards & forwards across contiguous empty paragraphs at top level
+          const curIdx = $from.index(0);
+          let startIdx = curIdx;
+          while (
+            startIdx > 0 &&
+            doc.child(startIdx - 1).type.name === 'paragraph' &&
+            doc.child(startIdx - 1).content.size === 0
+          ) {
+            startIdx--;
+          }
+          // Only collapse when this empty run starts immediately after a pageBreak
+          if (startIdx === 0 || doc.child(startIdx - 1).type.name !== 'pageBreak') {
+            return false;
+          }
+          let endIdx = curIdx;
+          while (
+            endIdx + 1 < doc.childCount &&
+            doc.child(endIdx + 1).type.name === 'paragraph' &&
+            doc.child(endIdx + 1).content.size === 0
+          ) {
+            endIdx++;
+          }
+          const isWholeEmptyPage =
+            endIdx === doc.childCount - 1 || doc.child(endIdx + 1).type.name === 'pageBreak';
+          if (!isWholeEmptyPage) return false;
+
+          // Compute exact delete range covering the preceding pageBreak + all empty lines on this page
+          let breakPos = 0;
+          for (let i = 0; i < startIdx - 1; i++) breakPos += doc.child(i).nodeSize;
+          let deleteEnd = breakPos + doc.child(startIdx - 1).nodeSize;
+          for (let i = startIdx; i <= endIdx; i++) deleteEnd += doc.child(i).nodeSize;
+
+          const tr = state.tr.delete(breakPos, deleteEnd);
+          const targetPos = Math.min(breakPos, tr.doc.content.size);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos), -1));
+          view.dispatch(tr);
+          runPaginateRef.current();
+          return true;
+        }
+
+        if (event.key === 'Delete' && $from.parentOffset === $from.parent.content.size) {
+          const curIdx = $from.index(0);
+          if (curIdx + 1 >= doc.childCount || doc.child(curIdx + 1).type.name !== 'pageBreak') {
+            return false;
+          }
+          const breakIdx = curIdx + 1;
+          let endIdx = breakIdx;
+          while (
+            endIdx + 1 < doc.childCount &&
+            doc.child(endIdx + 1).type.name === 'paragraph' &&
+            doc.child(endIdx + 1).content.size === 0
+          ) {
+            endIdx++;
+          }
+          const isNextPageEmpty =
+            endIdx === doc.childCount - 1 || doc.child(endIdx + 1).type.name === 'pageBreak';
+          if (!isNextPageEmpty) return false;
+
+          let breakPos = 0;
+          for (let i = 0; i < breakIdx; i++) breakPos += doc.child(i).nodeSize;
+          let deleteEnd = breakPos;
+          for (let i = breakIdx; i <= endIdx; i++) deleteEnd += doc.child(i).nodeSize;
+
+          const tr = state.tr.delete(breakPos, deleteEnd);
+          const targetPos = Math.min($from.pos, tr.doc.content.size);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos), -1));
+          view.dispatch(tr);
+          runPaginateRef.current();
+          return true;
+        }
+
+        return false;
+      },
     },
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
@@ -548,6 +656,7 @@ export function DocumentEditor({
       scheduleAutoSave();
       setSelectionTick((t) => t + 1);
       schedulePaginateRef.current();
+      emitHeadingsRef.current(ed);
     },
     onSelectionUpdate: ({ editor: ed }) => {
       setSelectionTick((t) => t + 1);
@@ -555,6 +664,7 @@ export function DocumentEditor({
       if (!ed.isActive('table')) {
         setActiveTab((prev) => (prev === 'table' ? 'home' : prev));
       }
+      emitHeadingsRef.current(ed);
     },
     onTransaction: () => {
       setSelectionTick((t) => t + 1);
@@ -564,6 +674,80 @@ export function DocumentEditor({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  useEffect(() => {
+    onHeadingsChangeRef.current = onHeadingsChange;
+  }, [onHeadingsChange]);
+
+  emitHeadingsRef.current = (ed, force = false) => {
+    const cb = onHeadingsChangeRef.current;
+    if (!cb || ed.isDestroyed) return;
+    const headings: DocHeadingItem[] = [];
+    const selFrom = ed.state.selection.from;
+    let activePos: number | null = null;
+    ed.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'heading') {
+        const text = node.textContent.trim();
+        if (text) {
+          const level = Number(node.attrs.level) || 1;
+          headings.push({
+            id: `h_${pos}_${headings.length}`,
+            pos,
+            level,
+            text,
+          });
+          if (pos <= selFrom) {
+            activePos = pos;
+          }
+        }
+        return false;
+      }
+      return true;
+    });
+    const sig = headings.map((h) => `${h.pos}:${h.level}:${h.text}`).join('\n');
+    if (
+      force ||
+      sig !== lastHeadingsSigRef.current ||
+      activePos !== lastActiveHeadingPosRef.current
+    ) {
+      lastHeadingsSigRef.current = sig;
+      lastActiveHeadingPosRef.current = activePos;
+      cb(headings, activePos);
+    }
+  };
+
+  useEffect(() => {
+    if (!jumpToHeadingRequest || !editor || editor.isDestroyed) return;
+    if (lastJumpNonceRef.current === jumpToHeadingRequest.nonce) return;
+    lastJumpNonceRef.current = jumpToHeadingRequest.nonce;
+    const { pos } = jumpToHeadingRequest;
+    const doc = editor.state.doc;
+    if (pos < 0 || pos >= doc.content.size) return;
+
+    const view = editor.view;
+    const targetNode = doc.nodeAt(pos);
+    const selectPos =
+      targetNode && targetNode.isTextblock ? Math.min(pos + 1, doc.content.size) : pos;
+    try {
+      const tr = editor.state.tr.setSelection(TextSelection.near(doc.resolve(selectPos), 1));
+      view.dispatch(tr);
+      emitHeadingsRef.current(editor);
+    } catch {
+      // Leave selection untouched if position resolved unexpectedly
+    }
+
+    window.requestAnimationFrame(() => {
+      if (editor.isDestroyed) return;
+      const scroller = canvasRef.current;
+      const domNode = view.nodeDOM(pos);
+      if (scroller && domNode instanceof HTMLElement) {
+        const scrollerRect = scroller.getBoundingClientRect();
+        const nodeRect = domNode.getBoundingClientRect();
+        const targetTop = scroller.scrollTop + (nodeRect.top - scrollerRect.top) - 48;
+        scroller.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      }
+    });
+  }, [jumpToHeadingRequest, editor]);
 
   // Keep live page geometry in a ref for blank-space tap handling (never stale closures)
   const pageGeometryRef = useRef({
@@ -1465,6 +1649,7 @@ export function DocumentEditor({
       // Sync live external char/word count on first load
       const plain = extractPlainText(latestHtmlRef.current);
       setCharCount(plain.length);
+      emitHeadingsRef.current(editor, true);
       return;
     }
 
@@ -1483,6 +1668,8 @@ export function DocumentEditor({
     setCurrentPage(1);
     setActivePopover(null);
     lastGapsSigRef.current = '';
+    lastHeadingsSigRef.current = '';
+    lastActiveHeadingPosRef.current = null;
 
     const nextHtml = normalizeLegacyHtmlForEditor(sanitizeHtml(documentItem.contentHtml || '<p></p>'));
     latestHtmlRef.current = nextHtml;
@@ -1492,6 +1679,7 @@ export function DocumentEditor({
     setCharCount(plain.length);
     if (canvasRef.current) canvasRef.current.scrollTop = 0;
     schedulePaginate();
+    emitHeadingsRef.current(editor, true);
   }, [documentItem, editor, schedulePaginate]);
 
   // Close floating popovers on outside click / Escape / scroll
@@ -1520,12 +1708,17 @@ export function DocumentEditor({
         popoverTriggerRef.current = null;
         return null;
       }
+      if (kind === 'textStyle') {
+        setEditingHeadingLabels(false);
+        setHeadingLabelDrafts({ ...DEFAULT_HEADING_LABELS, ...headingLabels });
+      }
       popoverTriggerRef.current = anchorEl;
       const rect = anchorEl.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const left = Math.max(8, Math.min(rect.left, vw - menuWidth - 8));
-      const top = Math.min(rect.bottom + 6, Math.max(8, vh - 260));
+      const bottomPad = kind === 'textStyle' ? 350 : 260;
+      const top = Math.min(rect.bottom + 6, Math.max(8, vh - bottomPad));
       return { kind, top, left };
     });
   };
@@ -1540,7 +1733,13 @@ export function DocumentEditor({
       ? 'h2'
       : editor?.isActive('heading', { level: 3 })
         ? 'h3'
-        : 'p';
+        : editor?.isActive('heading', { level: 4 })
+          ? 'h4'
+          : editor?.isActive('heading', { level: 5 })
+            ? 'h5'
+            : editor?.isActive('heading', { level: 6 })
+              ? 'h6'
+              : 'p';
   const activeLineHeight =
     (editor?.getAttributes('paragraph')?.lineHeight as string | undefined) ||
     (editor?.getAttributes('heading')?.lineHeight as string | undefined) ||
@@ -1567,10 +1766,12 @@ export function DocumentEditor({
   const applyTextStyle = (tag: TextStyleTag) => {
     if (!editor) return;
     const chain = editor.chain().focus();
-    if (tag === 'p') chain.setParagraph().run();
-    else if (tag === 'h1') chain.toggleHeading({ level: 1 }).run();
-    else if (tag === 'h2') chain.toggleHeading({ level: 2 }).run();
-    else chain.toggleHeading({ level: 3 }).run();
+    if (tag === 'p') {
+      chain.setParagraph().run();
+    } else {
+      const level = Number(tag.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6;
+      chain.toggleHeading({ level }).run();
+    }
     schedulePaginate();
   };
 
@@ -1857,175 +2058,10 @@ export function DocumentEditor({
     const { pageBreak, paragraph } = state.schema.nodes;
     if (!pageBreak || !paragraph) return;
 
-    const edDom = view.dom as HTMLElement;
-    const edRect = edDom.getBoundingClientRect();
-    const rawScale = edDom.offsetWidth > 0 ? edRect.width / edDom.offsetWidth : 1;
-    const domScale = rawScale > 0.05 ? rawScale : 1;
-    const pageOfY = (docY: number) => Math.max(0, Math.floor(Math.max(0, docY + 8) / stride));
-
-    // Determine which page the cursor is currently on (0-indexed)
-    let curPageIdx = Math.max(0, currentPage - 1);
-    if (viewMode === 'print' && columns === 1) {
-      try {
-        const curCoords = view.coordsAtPos(state.selection.from);
-        const curDocY = (curCoords.top - edRect.top) / domScale;
-        if (Number.isFinite(curDocY)) {
-          curPageIdx = pageOfY(curDocY);
-        }
-      } catch {
-        // Keep currentPage fallback
-      }
-    }
-
-    const scrollNewPageIntoView = () => {
-      window.requestAnimationFrame(() => {
-        try {
-          const coords = editor.view.coordsAtPos(editor.state.selection.from);
-          const scroller = canvasRef.current;
-          if (scroller && coords) {
-            const scrollerRect = scroller.getBoundingClientRect();
-            if (coords.top < scrollerRect.top + 24 || coords.bottom > scrollerRect.bottom - 24) {
-              scroller.scrollTop += coords.top - scrollerRect.top - 56;
-            }
-          }
-        } catch {
-          // Ignore coordinate lookup errors
-        }
-      });
-    };
-
-    // In Print Layout (single column), find the exact boundary right below curPageIdx
-    // — including splitting a tall table or list if it spans across curPageIdx -> curPageIdx + 1.
-    let insertPos = state.doc.content.size;
-    if (viewMode === 'print' && columns === 1) {
-      let resolved = false;
-      type PmNode = ReturnType<typeof state.doc.child>;
-
-      state.doc.forEach((node, pos) => {
-        if (resolved) return;
-        const dom = view.nodeDOM(pos);
-        if (!(dom instanceof HTMLElement)) return;
-        const rect = dom.getBoundingClientRect();
-        const topDocY = (rect.top - edRect.top) / domScale;
-        const nodeTopPage = pageOfY(topDocY);
-
-        if (nodeTopPage > curPageIdx) {
-          insertPos = pos;
-          resolved = true;
-          return;
-        }
-
-        const bottomDocY = (rect.bottom - edRect.top) / domScale;
-        const nodeBottomPage = pageOfY(bottomDocY - 12);
-        if (nodeBottomPage <= curPageIdx) return;
-
-        // Block spans from curPageIdx onto a later page: split cleanly between items/rows
-        if (node.type.name === 'table' && node.childCount > 1) {
-          let splitRowIdx = -1;
-          node.forEach((_rowNode, rowOffset, idx) => {
-            if (splitRowIdx >= 0 || idx === 0) return;
-            const rowDom = view.nodeDOM(pos + 1 + rowOffset);
-            if (!(rowDom instanceof HTMLElement)) return;
-            let rowTopScreen = rowDom.getBoundingClientRect().top;
-            const gappedCell = rowDom.querySelector('[data-pm-cell-gap]') as HTMLElement | null;
-            if (gappedCell) {
-              const tdGap =
-                parseFloat(window.getComputedStyle(gappedCell).getPropertyValue('--pm-td-gap')) || 0;
-              rowTopScreen += tdGap * domScale;
-            }
-            const rowTopDocY = (rowTopScreen - edRect.top) / domScale;
-            if (pageOfY(rowTopDocY) > curPageIdx) {
-              splitRowIdx = idx;
-            }
-          });
-          if (splitRowIdx > 0 && splitRowIdx < node.childCount) {
-            const rowsBefore: PmNode[] = [];
-            const rowsAfter: PmNode[] = [];
-            node.forEach((r, _o, idx) => {
-              if (idx < splitRowIdx) rowsBefore.push(r);
-              else rowsAfter.push(r);
-            });
-            const topTable = node.type.create(node.attrs, rowsBefore);
-            const bottomTable = node.type.create(node.attrs, rowsAfter);
-            const lead = pageBreak.create();
-            const firstLine = paragraph.create();
-            const trail = pageBreak.create();
-            const tr = state.tr.replaceWith(pos, pos + node.nodeSize, [
-              topTable,
-              lead,
-              firstLine,
-              trail,
-              bottomTable,
-            ]);
-            tr.setSelection(TextSelection.create(tr.doc, pos + topTable.nodeSize + lead.nodeSize + 1));
-            view.dispatch(tr);
-            view.focus();
-            runPaginateRef.current();
-            scrollNewPageIntoView();
-            flashToast(`Added blank page ${curPageIdx + 2}`);
-            resolved = true;
-            insertPos = -1;
-            return;
-          }
-        }
-
-        if (
-          (node.type.name === 'bulletList' || node.type.name === 'orderedList') &&
-          node.childCount > 1
-        ) {
-          let splitLiIdx = -1;
-          node.forEach((_liNode, liOffset, idx) => {
-            if (splitLiIdx >= 0 || idx === 0) return;
-            const liDom = view.nodeDOM(pos + 1 + liOffset);
-            if (!(liDom instanceof HTMLElement)) return;
-            const liTopDocY = (liDom.getBoundingClientRect().top - edRect.top) / domScale;
-            if (pageOfY(liTopDocY) > curPageIdx) {
-              splitLiIdx = idx;
-            }
-          });
-          if (splitLiIdx > 0 && splitLiIdx < node.childCount) {
-            const itemsBefore: PmNode[] = [];
-            const itemsAfter: PmNode[] = [];
-            node.forEach((item, _o, idx) => {
-              if (idx < splitLiIdx) itemsBefore.push(item);
-              else itemsAfter.push(item);
-            });
-            const topList = node.type.create(node.attrs, itemsBefore);
-            const bottomList = node.type.create(node.attrs, itemsAfter);
-            const lead = pageBreak.create();
-            const firstLine = paragraph.create();
-            const trail = pageBreak.create();
-            const tr = state.tr.replaceWith(pos, pos + node.nodeSize, [
-              topList,
-              lead,
-              firstLine,
-              trail,
-              bottomList,
-            ]);
-            tr.setSelection(TextSelection.create(tr.doc, pos + topList.nodeSize + lead.nodeSize + 1));
-            view.dispatch(tr);
-            view.focus();
-            runPaginateRef.current();
-            scrollNewPageIntoView();
-            flashToast(`Added blank page ${curPageIdx + 2}`);
-            resolved = true;
-            insertPos = -1;
-            return;
-          }
-        }
-      });
-
-      if (insertPos < 0) return;
-    } else {
-      const { $from } = state.selection;
-      insertPos = $from.depth >= 1 ? $from.after(1) : state.doc.content.size;
-    }
-
-    const $insert = state.doc.resolve(Math.min(insertPos, state.doc.content.size));
-    const hasFollowingContent = insertPos < state.doc.content.size;
-    const needsLeadBreak = !$insert.nodeBefore || $insert.nodeBefore.type.name !== 'pageBreak';
-    const needsTrailBreak =
-      hasFollowingContent && (!$insert.nodeAfter || $insert.nodeAfter.type.name !== 'pageBreak');
+    // Always append a single clean blank page at the end of the document
+    const insertPos = state.doc.content.size;
+    const lastNode = state.doc.lastChild;
+    const needsLeadBreak = !lastNode || lastNode.type.name !== 'pageBreak';
 
     const nodesToInsert = [];
     let caretOffset = 1;
@@ -2034,19 +2070,28 @@ export function DocumentEditor({
       nodesToInsert.push(lead);
       caretOffset += lead.nodeSize;
     }
-    const firstLine = paragraph.create();
-    nodesToInsert.push(firstLine);
-    if (needsTrailBreak) {
-      nodesToInsert.push(pageBreak.create());
-    }
+    nodesToInsert.push(paragraph.create());
 
     const tr = state.tr.insert(insertPos, nodesToInsert);
     tr.setSelection(TextSelection.create(tr.doc, insertPos + caretOffset));
     view.dispatch(tr);
     view.focus();
     runPaginateRef.current();
-    scrollNewPageIntoView();
-    flashToast(`Added blank page ${curPageIdx + 2}`);
+    window.requestAnimationFrame(() => {
+      try {
+        const scroller = canvasRef.current;
+        if (scroller) {
+          const coords = editor.view.coordsAtPos(editor.state.selection.from);
+          const scrollerRect = scroller.getBoundingClientRect();
+          if (coords.top < scrollerRect.top + 24 || coords.bottom > scrollerRect.bottom - 24) {
+            scroller.scrollTop += coords.top - scrollerRect.top - 56;
+          }
+        }
+      } catch {
+        // Ignore coordinate lookup errors
+      }
+    });
+    flashToast('New page added');
   };
 
   const splitTableAtCursor = () => {
@@ -2672,7 +2717,7 @@ export function DocumentEditor({
                 {/* Text style */}
                 <button
                   type="button"
-                  onClick={(e) => togglePopover('textStyle', e.currentTarget, 156)}
+                  onClick={(e) => togglePopover('textStyle', e.currentTarget, 240)}
                   title="Text style"
                   aria-label="Text style"
                   aria-expanded={activePopover?.kind === 'textStyle'}
@@ -2682,8 +2727,14 @@ export function DocumentEditor({
                       : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
                   }`}
                 >
-                  <span className="whitespace-nowrap">
-                    {TEXT_STYLE_OPTIONS.find((s) => s.tag === activeTextStyle)?.shortLabel || 'Normal'}
+                  <span className="whitespace-nowrap truncate max-w-[84px]">
+                    {(() => {
+                      const opt = TEXT_STYLE_OPTIONS.find((s) => s.tag === activeTextStyle);
+                      if (!opt || !opt.level) return 'Normal';
+                      const custom = headingLabels[opt.level]?.trim();
+                      const fallback = DEFAULT_HEADING_LABELS[opt.level];
+                      return custom && custom !== fallback ? custom : opt.shortLabel;
+                    })()}
                   </span>
                   <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 </button>
@@ -3411,27 +3462,126 @@ export function DocumentEditor({
           )}
 
           {activePopover.kind === 'textStyle' && (
-            <div className="w-40 p-1.5 bg-white rounded-xl border border-slate-200 shadow-xl space-y-0.5">
-              {TEXT_STYLE_OPTIONS.map((opt) => {
-                const selected = activeTextStyle === opt.tag;
-                return (
-                  <button
-                    key={opt.tag}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setActivePopover(null);
-                      applyTextStyle(opt.tag);
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors ${
-                      selected ? 'bg-[#EEF2F7]' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className={opt.className}>{opt.label}</span>
-                    {selected && <Check className="w-3.5 h-3.5 text-[#1A2538] shrink-0" />}
-                  </button>
-                );
-              })}
+            <div className="w-60 max-h-[min(70vh,420px)] overflow-y-auto thin-scroll p-1.5 bg-white rounded-xl border border-slate-200 shadow-xl space-y-0.5">
+              {editingHeadingLabels ? (
+                <div className="p-1 space-y-2">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Heading Names
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHeadingLabelDrafts({ ...DEFAULT_HEADING_LABELS })}
+                      className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 hover:text-[#131C2B] transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {[1, 2, 3, 4, 5, 6].map((lvl) => (
+                      <div key={lvl} className="flex items-center gap-1.5">
+                        <span
+                          className={`outline-badge-${lvl} w-7 shrink-0 rounded px-1 py-1 text-center text-[9.5px] font-bold tabular-nums`}
+                        >
+                          H{lvl}
+                        </span>
+                        <input
+                          type="text"
+                          value={headingLabelDrafts[lvl] ?? ''}
+                          maxLength={28}
+                          placeholder={DEFAULT_HEADING_LABELS[lvl]}
+                          onChange={(e) =>
+                            setHeadingLabelDrafts((prev) => ({
+                              ...prev,
+                              [lvl]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 min-w-0 h-7 px-2 rounded-md border border-slate-200 bg-slate-50 text-xs text-[#131C2B] focus:outline-none focus:border-[#1D5FA7]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeadingLabelDrafts({ ...DEFAULT_HEADING_LABELS, ...headingLabels });
+                        setEditingHeadingLabels(false);
+                      }}
+                      className="h-7 px-2.5 rounded-md text-[11px] font-medium text-slate-600 hover:bg-slate-100 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeHeadingLabels?.(headingLabelDrafts);
+                        setEditingHeadingLabels(false);
+                        flashToast('Heading names saved');
+                      }}
+                      className="h-7 px-3 rounded-md text-[11px] font-semibold bg-[#131C2B] text-white hover:bg-[#1E2B42] transition-colors"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {TEXT_STYLE_OPTIONS.map((opt) => {
+                    const selected = activeTextStyle === opt.tag;
+                    const displayLabel = opt.level
+                      ? headingLabels[opt.level]?.trim() || opt.label
+                      : opt.label;
+                    return (
+                      <button
+                        key={opt.tag}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setActivePopover(null);
+                          applyTextStyle(opt.tag);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
+                          selected ? 'bg-[#EEF2F7]' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          {opt.level ? (
+                            <span
+                              className={`outline-badge-${opt.level} w-7 shrink-0 rounded px-1 py-0.5 text-center text-[9.5px] font-bold tabular-nums`}
+                            >
+                              H{opt.level}
+                            </span>
+                          ) : (
+                            <span className="w-7 shrink-0 rounded px-1 py-0.5 text-center text-[9.5px] font-bold bg-slate-100 text-slate-500">
+                              P
+                            </span>
+                          )}
+                          <span className={`truncate ${opt.className}`}>{displayLabel}</span>
+                        </span>
+                        {selected && <Check className="w-3.5 h-3.5 text-[#1A2538] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                  {onChangeHeadingLabels && (
+                    <div className="pt-1 mt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setHeadingLabelDrafts({ ...DEFAULT_HEADING_LABELS, ...headingLabels });
+                          setEditingHeadingLabels(true);
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-[#131C2B] hover:bg-slate-50 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3 shrink-0" />
+                        <span>Customize heading names</span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 

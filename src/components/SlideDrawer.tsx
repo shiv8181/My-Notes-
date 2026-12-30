@@ -1,25 +1,67 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Folder as FolderIcon,
   FolderOpen,
   FolderPlus,
   Home,
+  ListTree,
   Moon,
   Settings,
   Sun,
   Tag,
   X,
 } from 'lucide-react';
-import type {
-  DocFileType,
-  Folder,
-  NavTab,
-  NoteDocument,
-  SyncStateSnapshot,
+import {
+  DEFAULT_HEADING_LABELS,
+  type DocFileType,
+  type DocHeadingItem,
+  type Folder,
+  type HeadingLabels,
+  type NavTab,
+  type NoteDocument,
+  type SyncStateSnapshot,
 } from '../types';
 import { FolderTree } from './FolderTree';
+
+interface HeadingTreeNode extends DocHeadingItem {
+  children: HeadingTreeNode[];
+}
+
+function buildHeadingTree(items: DocHeadingItem[]): HeadingTreeNode[] {
+  const roots: HeadingTreeNode[] = [];
+  const stack: HeadingTreeNode[] = [];
+
+  for (const item of items) {
+    const node: HeadingTreeNode = { ...item, children: [] };
+    while (stack.length > 0 && stack[stack.length - 1].level >= item.level) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      roots.push(node);
+    } else {
+      stack[stack.length - 1].children.push(node);
+    }
+    stack.push(node);
+  }
+
+  return roots;
+}
+
+function collectParentHeadingIds(nodes: HeadingTreeNode[], out: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.children.length > 0) {
+      out.push(node.id);
+      collectParentHeadingIds(node.children, out);
+    }
+  }
+  return out;
+}
 
 export interface SidebarPanelProps {
   activeTab: NavTab;
@@ -51,6 +93,13 @@ export interface SidebarPanelProps {
   onDeleteDocument: (docItem: NoteDocument) => void;
   onTogglePinDocument: (docItem: NoteDocument) => void;
   isEditorOpen: boolean;
+  docHeadings?: DocHeadingItem[];
+  activeHeadingPos?: number | null;
+  headingLabels?: HeadingLabels;
+  outlineActive?: boolean;
+  onSelectOutlineTab?: () => void;
+  onExitOutlineTab?: () => void;
+  onSelectHeading?: (pos: number) => void;
   syncState?: SyncStateSnapshot;
   googleEmail?: string | null;
   onOpenConflicts?: () => void;
@@ -94,15 +143,136 @@ export function SidebarPanel({
   onDeleteDocument,
   onTogglePinDocument,
   isEditorOpen,
+  docHeadings = [],
+  activeHeadingPos = null,
+  headingLabels = DEFAULT_HEADING_LABELS,
+  outlineActive = false,
+  onSelectOutlineTab,
+  onExitOutlineTab,
+  onSelectHeading,
   syncState,
   googleEmail,
   onOpenConflicts,
   onCloseDrawer,
 }: SidebarPanelProps) {
+  const [collapsedHeadingIds, setCollapsedHeadingIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setCollapsedHeadingIds(new Set());
+  }, [activeDocId]);
+
+  const headingTree = useMemo(() => buildHeadingTree(docHeadings), [docHeadings]);
+  const parentHeadingIds = useMemo(
+    () => collectParentHeadingIds(headingTree),
+    [headingTree],
+  );
+  const allParentsCollapsed =
+    parentHeadingIds.length > 0 &&
+    parentHeadingIds.every((id) => collapsedHeadingIds.has(id));
+
+  const showOutlineView = isEditorOpen && outlineActive;
+
   const afterNav = (fn: () => void) => {
     fn();
     onCloseDrawer?.();
   };
+
+  const toggleHeadingCollapse = (id: string) => {
+    setCollapsedHeadingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllHeadings = () => {
+    setCollapsedHeadingIds(() =>
+      allParentsCollapsed ? new Set() : new Set(parentHeadingIds),
+    );
+  };
+
+  const getBadgeLabel = (level: number) => {
+    const clamped = Math.max(1, Math.min(6, level));
+    const custom = headingLabels[clamped]?.trim();
+    const fallback = DEFAULT_HEADING_LABELS[clamped];
+    if (custom && custom !== fallback) return { text: custom, title: `${custom} (H${clamped})`, isCustom: true };
+    return { text: `H${clamped}`, title: fallback, isCustom: false };
+  };
+
+  const renderHeadingNodes = (nodes: HeadingTreeNode[], depth = 0) =>
+    nodes.map((node) => {
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = collapsedHeadingIds.has(node.id);
+      const isActive = activeHeadingPos === node.pos;
+      const clampedLevel = Math.max(1, Math.min(6, node.level));
+      const badge = getBadgeLabel(clampedLevel);
+      const textClass =
+        depth === 0
+          ? 'text-[13px] font-semibold'
+          : depth === 1
+            ? 'text-[12px] font-medium'
+            : 'text-[11.5px] font-normal';
+
+      return (
+        <div key={node.id}>
+          <div
+            className={`group flex items-center gap-1 rounded-lg transition-colors border-l-2 pr-1 ${
+              isActive
+                ? 'bg-[#EEF2F7] border-[#C28A20] text-[#131C2B]'
+                : 'border-transparent text-slate-700 hover:bg-slate-50 hover:text-[#131C2B]'
+            }`}
+          >
+            {hasChildren ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleHeadingCollapse(node.id);
+                }}
+                aria-label={isCollapsed ? `Expand ${node.text}` : `Collapse ${node.text}`}
+                aria-expanded={!isCollapsed}
+                className="w-5 h-7 shrink-0 flex items-center justify-center rounded-md text-slate-400 hover:text-[#131C2B] hover:bg-slate-200/60 transition-colors"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            ) : (
+              <span className="w-5 h-7 shrink-0" aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              onClick={() => afterNav(() => onSelectHeading?.(node.pos))}
+              title={node.text}
+              className={`flex-1 min-w-0 flex items-center gap-1.5 text-left py-1.5 pr-1 leading-snug ${textClass} ${
+                isActive ? 'text-[#131C2B] font-semibold' : ''
+              }`}
+            >
+              <span
+                title={badge.title}
+                className={`outline-badge-${clampedLevel} shrink-0 rounded px-1 py-0.5 text-[9px] font-bold leading-none tracking-tight ${
+                  badge.isCustom ? 'max-w-[66px] truncate' : 'min-w-[22px] text-center tabular-nums'
+                }`}
+              >
+                {badge.text}
+              </span>
+              <span className="truncate">{node.text}</span>
+            </button>
+          </div>
+          {hasChildren && !isCollapsed && (
+            <div className="ml-2.5 pl-2 border-l border-slate-200 space-y-0.5 mt-0.5">
+              {renderHeadingNodes(node.children, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
 
   return (
     <div className="flex flex-col h-full bg-white text-[#172133]">
@@ -111,7 +281,12 @@ export function SidebarPanel({
         <div className="px-4 h-13 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => afterNav(() => onSelectTab('folders'))}
+            onClick={() =>
+              afterNav(() => {
+                onExitOutlineTab?.();
+                onSelectTab('folders');
+              })
+            }
             className="flex items-center gap-2 text-[#131C2B] hover:opacity-80 transition-opacity min-w-0"
           >
             <BookOpen className="w-4.5 h-4.5 text-[#C28A20] shrink-0" />
@@ -161,7 +336,7 @@ export function SidebarPanel({
 
       {/* Primary Navigation */}
       <nav aria-label="Workspace navigation" className="px-2 py-2 border-b border-slate-100 shrink-0">
-        <div className="grid grid-cols-4 gap-1">
+        <div className={`grid gap-1 ${isEditorOpen ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id && !isEditorOpen;
@@ -169,84 +344,156 @@ export function SidebarPanel({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => afterNav(() => onSelectTab(item.id))}
-                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg text-[10px] font-medium transition-colors ${
+                onClick={() =>
+                  afterNav(() => {
+                    onExitOutlineTab?.();
+                    onSelectTab(item.id);
+                  })
+                }
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded-lg text-[10px] font-medium transition-colors min-w-0 ${
                   active
                     ? 'bg-[#EEF2F7] text-[#131C2B] font-semibold'
                     : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${active ? 'text-[#C28A20]' : ''}`} />
-                <span>{item.label}</span>
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#C28A20]' : ''}`} />
+                <span className="truncate whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
+          {isEditorOpen && (
+            <button
+              type="button"
+              onClick={() => onSelectOutlineTab?.()}
+              aria-pressed={showOutlineView}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-0.5 rounded-lg text-[10px] font-medium transition-colors min-w-0 ${
+                showOutlineView
+                  ? 'bg-[#EEF2F7] text-[#131C2B] font-semibold'
+                  : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+              }`}
+            >
+              <ListTree
+                className={`w-4 h-4 shrink-0 ${showOutlineView ? 'text-[#C28A20]' : ''}`}
+              />
+              <span className="truncate whitespace-nowrap">Outline</span>
+            </button>
+          )}
         </div>
       </nav>
 
-      {/* Folders & Documents Tree */}
-      <div className="px-3.5 pt-2.5 pb-1 flex items-center justify-between shrink-0">
-        <button
-          type="button"
-          onClick={() => afterNav(() => onSelectFolder(''))}
-          className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 hover:text-[#131C2B] transition-colors"
-        >
-          Folders &amp; Notes
-        </button>
-        <button
-          type="button"
-          onClick={() => afterNav(() => onNewFolder(''))}
-          title="New root folder"
-          aria-label="New root folder"
-          className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 transition-colors"
-        >
-          <FolderPlus className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      {showOutlineView ? (
+        <>
+          {/* Document Headings Outline Header */}
+          <div className="px-3.5 pt-2.5 pb-1 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Headings
+              </span>
+              {docHeadings.length > 0 && (
+                <span className="text-[10px] font-semibold tabular-nums text-slate-400">
+                  {docHeadings.length}
+                </span>
+              )}
+            </div>
+            {parentHeadingIds.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleAllHeadings}
+                title={allParentsCollapsed ? 'Expand all headings' : 'Collapse all headings'}
+                aria-label={allParentsCollapsed ? 'Expand all headings' : 'Collapse all headings'}
+                className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 transition-colors"
+              >
+                {allParentsCollapsed ? (
+                  <ChevronsUpDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronsDownUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+          </div>
 
-      <div className="flex-1 overflow-y-auto thin-scroll px-2 pb-3">
-        {dataLoading ? (
-          <div className="space-y-2 px-2 py-2">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="h-7 rounded-md bg-slate-100 animate-pulse" />
-            ))}
+          {/* Hierarchical Headings Tree */}
+          <div className="flex-1 overflow-y-auto thin-scroll px-2 pb-3">
+            {headingTree.length === 0 ? (
+              <div className="px-3 py-8 text-center space-y-2">
+                <ListTree className="w-6 h-6 text-slate-300 mx-auto" />
+                <p className="text-xs font-medium text-slate-600">No headings yet</p>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Apply Heading 1, Heading 2, or Heading 3 in your document to build a navigation outline here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-0.5 py-0.5">{renderHeadingNodes(headingTree, 0)}</div>
+            )}
           </div>
-        ) : folders.length === 0 && documents.length === 0 ? (
-          <div className="px-3 py-6 text-center">
-            <p className="text-xs text-slate-500 leading-relaxed">
-              No folders or files yet. Create your first folder or .docx note from Home.
-            </p>
+        </>
+      ) : (
+        <>
+          {/* Folders & Documents Tree */}
+          <div className="px-3.5 pt-2.5 pb-1 flex items-center justify-between shrink-0">
+            <button
+              type="button"
+              onClick={() => afterNav(() => onSelectFolder(''))}
+              className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 hover:text-[#131C2B] transition-colors"
+            >
+              Folders &amp; Notes
+            </button>
+            <button
+              type="button"
+              onClick={() => afterNav(() => onNewFolder(''))}
+              title="New root folder"
+              aria-label="New root folder"
+              className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-[#131C2B] hover:bg-slate-100 transition-colors"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
           </div>
-        ) : (
-          <FolderTree
-            folders={folders}
-            documents={documents}
-            expandedIds={expandedIds}
-            onToggleExpand={onToggleExpand}
-            selectedFolderId={selectedFolderId}
-            activeDocId={activeDocId}
-            onSelectFolder={(folderId) => afterNav(() => onSelectFolder(folderId))}
-            onOpenDocument={(docItem) => afterNav(() => onOpenDocument(docItem))}
-            onCreateSubfolder={(parentId) => afterNav(() => onNewFolder(parentId))}
-            onCreateDocument={(folderId, fileType = 'docx') =>
-              afterNav(() => onNewDocument(folderId, fileType))
-            }
-            onImportDocx={(folderId) => afterNav(() => onImportDocx(folderId))}
-            onRenameFolder={(folder) => afterNav(() => onRenameFolder(folder))}
-            onCopyFolder={(folder) => afterNav(() => onCopyFolder(folder))}
-            onMoveFolder={(folder) => afterNav(() => onMoveFolder(folder))}
-            onTogglePinFolder={onTogglePinFolder}
-            onDeleteFolder={(folder) => afterNav(() => onDeleteFolder(folder))}
-            onRenameDocument={(docItem) => afterNav(() => onRenameDocument(docItem))}
-            onCopyDocument={(docItem) => afterNav(() => onCopyDocument(docItem))}
-            onMoveDocument={(docItem) => afterNav(() => onMoveDocument(docItem))}
-            onDeleteDocument={(docItem) => afterNav(() => onDeleteDocument(docItem))}
-            onTogglePinDocument={onTogglePinDocument}
-            compact
-            showDocuments
-          />
-        )}
-      </div>
+
+          <div className="flex-1 overflow-y-auto thin-scroll px-2 pb-3">
+            {dataLoading ? (
+              <div className="space-y-2 px-2 py-2">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-7 rounded-md bg-slate-100 animate-pulse" />
+                ))}
+              </div>
+            ) : folders.length === 0 && documents.length === 0 ? (
+              <div className="px-3 py-6 text-center">
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  No folders or files yet. Create your first folder or .docx note from Home.
+                </p>
+              </div>
+            ) : (
+              <FolderTree
+                folders={folders}
+                documents={documents}
+                expandedIds={expandedIds}
+                onToggleExpand={onToggleExpand}
+                selectedFolderId={selectedFolderId}
+                activeDocId={activeDocId}
+                onSelectFolder={(folderId) => afterNav(() => onSelectFolder(folderId))}
+                onOpenDocument={(docItem) => afterNav(() => onOpenDocument(docItem))}
+                onCreateSubfolder={(parentId) => afterNav(() => onNewFolder(parentId))}
+                onCreateDocument={(folderId, fileType = 'docx') =>
+                  afterNav(() => onNewDocument(folderId, fileType))
+                }
+                onImportDocx={(folderId) => afterNav(() => onImportDocx(folderId))}
+                onRenameFolder={(folder) => afterNav(() => onRenameFolder(folder))}
+                onCopyFolder={(folder) => afterNav(() => onCopyFolder(folder))}
+                onMoveFolder={(folder) => afterNav(() => onMoveFolder(folder))}
+                onTogglePinFolder={onTogglePinFolder}
+                onDeleteFolder={(folder) => afterNav(() => onDeleteFolder(folder))}
+                onRenameDocument={(docItem) => afterNav(() => onRenameDocument(docItem))}
+                onCopyDocument={(docItem) => afterNav(() => onCopyDocument(docItem))}
+                onMoveDocument={(docItem) => afterNav(() => onMoveDocument(docItem))}
+                onDeleteDocument={(docItem) => afterNav(() => onDeleteDocument(docItem))}
+                onTogglePinDocument={onTogglePinDocument}
+                compact
+                showDocuments
+              />
+            )}
+          </div>
+        </>
+      )}
 
       {/* Offline Storage & Cloud Sync Footer */}
       <div className="border-t border-slate-100 bg-slate-50/70 pb-safe shrink-0">

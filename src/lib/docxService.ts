@@ -355,14 +355,16 @@ function buildDocxChildren(
     const indentLeft = parseIndentTwips(el);
     const lineTwips = parseLineHeightTwips(el.style?.lineHeight, 340);
 
-    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
       const headingMap: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
         h1: HeadingLevel.HEADING_1,
         h2: HeadingLevel.HEADING_2,
         h3: HeadingLevel.HEADING_3,
         h4: HeadingLevel.HEADING_4,
+        h5: HeadingLevel.HEADING_5,
+        h6: HeadingLevel.HEADING_6,
       };
-      const sizeScale: Record<string, number> = { h1: 1.75, h2: 1.4, h3: 1.18, h4: 1.05 };
+      const sizeScale: Record<string, number> = { h1: 1.75, h2: 1.4, h3: 1.18, h4: 1.06, h5: 0.98, h6: 0.92 };
       blocks.push(
         new Paragraph({
           heading: headingMap[tag],

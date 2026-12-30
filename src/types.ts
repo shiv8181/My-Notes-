@@ -3,6 +3,60 @@ import type { Timestamp } from 'firebase/firestore';
 export type DocFileType = 'note' | 'docx';
 export type NavTab = 'home' | 'folders' | 'tags' | 'recent';
 
+export interface DocHeadingItem {
+  id: string;
+  pos: number;
+  level: number; // 1..6 (h1..h6)
+  text: string;
+}
+
+export type HeadingLabels = Record<number, string>;
+
+export const DEFAULT_HEADING_LABELS: HeadingLabels = {
+  1: 'Heading 1',
+  2: 'Heading 2',
+  3: 'Heading 3',
+  4: 'Heading 4',
+  5: 'Heading 5',
+  6: 'Heading 6',
+};
+
+const HEADING_LABELS_STORAGE_KEY = 'my-notes-heading-labels';
+
+export function loadHeadingLabels(): HeadingLabels {
+  try {
+    const raw = localStorage.getItem(HEADING_LABELS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_HEADING_LABELS };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: HeadingLabels = { ...DEFAULT_HEADING_LABELS };
+    for (const lvl of [1, 2, 3, 4, 5, 6]) {
+      const val = parsed?.[String(lvl)];
+      if (typeof val === 'string' && val.trim()) {
+        out[lvl] = val.trim().slice(0, 28);
+      }
+    }
+    return out;
+  } catch {
+    return { ...DEFAULT_HEADING_LABELS };
+  }
+}
+
+export function saveHeadingLabels(labels: HeadingLabels): HeadingLabels {
+  const sanitized: HeadingLabels = { ...DEFAULT_HEADING_LABELS };
+  for (const lvl of [1, 2, 3, 4, 5, 6]) {
+    const val = labels[lvl];
+    sanitized[lvl] = typeof val === 'string' && val.trim()
+      ? val.trim().slice(0, 28)
+      : DEFAULT_HEADING_LABELS[lvl];
+  }
+  try {
+    localStorage.setItem(HEADING_LABELS_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return sanitized;
+}
+
 // Synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const LIMITS = {
   ID_MAX: 128,

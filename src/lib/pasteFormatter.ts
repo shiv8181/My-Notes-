@@ -263,11 +263,11 @@ function normalizePastedMarkdownText(rawText: string): string {
       continue;
     }
 
-    // Markdown heading: # .. ###### (maps h4-h6 cleanly to h3)
+    // Markdown heading: # .. ###### (preserves h1-h6)
     const headingMatch = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
     if (headingMatch) {
       flushParagraph();
-      const level = Math.min(3, headingMatch[1].length);
+      const level = Math.min(6, headingMatch[1].length);
       blocks.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
       i++;
       continue;
@@ -463,7 +463,7 @@ function upgradeMarkdownBlocksInDom(doc: Document, root: Element): void {
       // Convert standalone markdown heading paragraphs (`### 6\. Title`) into real headings
       const headingMatch = text.match(/^(#{1,6})\s+(.+?)\s*#*$/);
       if (headingMatch && !el.querySelector('ul, ol, table, blockquote, pre')) {
-        const level = Math.min(3, headingMatch[1].length);
+        const level = Math.min(6, headingMatch[1].length);
         const h = doc.createElement(`h${level}`);
         const align = (el as HTMLElement).style?.textAlign;
         if (align) h.style.textAlign = align;
@@ -556,7 +556,7 @@ function upgradeMarkdownBlocksInDom(doc: Document, root: Element): void {
       }
     } else if (tag === 'blockquote' || tag === 'li' || tag === 'td' || tag === 'th') {
       upgradeInlineMarkdownInElement(doc, el);
-    } else if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+    } else if (/^h[1-6]$/.test(tag)) {
       upgradeInlineMarkdownInElement(doc, el);
     }
 
@@ -597,15 +597,6 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
     fontEl.replaceWith(span);
   });
 
-  // Normalize h4-h6 -> h3 so TipTap keeps them as headings consistent with Word/PDF export
-  root.querySelectorAll('h4, h5, h6').forEach((el) => {
-    const h3 = doc.createElement('h3');
-    const style = el.getAttribute('style');
-    if (style) h3.setAttribute('style', style);
-    while (el.firstChild) h3.appendChild(el.firstChild);
-    el.replaceWith(h3);
-  });
-
   // Unwrap Office/Word <o:p> and Google Docs fake bold wrappers (`<b style="font-weight:normal">`)
   root.querySelectorAll('*').forEach((el) => {
     if (!el.parentNode) return;
@@ -638,7 +629,7 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
     }
 
     // Font size (convert pt/em/rem -> px so Word/Google Docs sizes match faithfully)
-    if (style.fontSize && !['h1', 'h2', 'h3'].includes(tag)) {
+    if (style.fontSize && !/^h[1-6]$/.test(tag)) {
       const px = parseLengthToPx(style.fontSize);
       if (px !== null && px >= 8 && px <= 72) {
         keptStyles.push(`font-size: ${Math.round(px)}px`);
@@ -680,7 +671,7 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
     }
 
     // Line height on paragraphs/headings/blockquotes
-    if ((tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'blockquote') && style.lineHeight) {
+    if ((tag === 'p' || /^h[1-6]$/.test(tag) || tag === 'blockquote') && style.lineHeight) {
       const lh = style.lineHeight.trim().toLowerCase();
       if (/^[\d.]+$/.test(lh)) {
         const num = parseFloat(lh);
@@ -689,7 +680,7 @@ function cleanAndPreserveStyles(doc: Document, root: Element): void {
     }
 
     // Paragraph indentation (convert pt/em -> px clamped to editor range)
-    if ((tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'blockquote') && style.marginLeft) {
+    if ((tag === 'p' || /^h[1-6]$/.test(tag) || tag === 'blockquote') && style.marginLeft) {
       const px = parseLengthToPx(style.marginLeft);
       if (px !== null && px >= 12) {
         const clamped = Math.min(192, Math.round(px));

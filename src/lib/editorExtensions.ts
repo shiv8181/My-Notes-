@@ -1,7 +1,8 @@
 import { Extension, Node, mergeAttributes } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
-import { Table, TableRow } from '@tiptap/extension-table';
+import { Table, TableRow, TableView } from '@tiptap/extension-table';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -522,7 +523,55 @@ function parseTableResizeStyle(raw: string | null | undefined): string | null {
   return parts.length > 0 ? parts.join('; ') : null;
 }
 
+/**
+ * Fixes a @tiptap/extension-table TableView bug where undoing a column resize
+ * back to `colwidth: null` sets `min-width` without removing the stale inline
+ * `width: Xpx` from `<col>`, making Undo/Auto-Fit appear broken.
+ */
+class CleanTableView extends TableView {
+  update(node: ProseMirrorNode): boolean {
+    const updated = super.update(node);
+    if (!updated) return false;
+    const firstRow = node.firstChild;
+    if (!firstRow) return true;
+    let colEl = this.colgroup.firstChild as HTMLElement | null;
+    for (let i = 0; i < firstRow.childCount; i++) {
+      const { colspan, colwidth } = firstRow.child(i).attrs as {
+        colspan?: number;
+        colwidth?: number[] | null;
+      };
+      const span = Math.max(1, Number(colspan) || 1);
+      for (let j = 0; j < span; j++) {
+        if (!colEl) break;
+        const w = Array.isArray(colwidth) ? colwidth[j] : 0;
+        if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+          colEl.style.width = `${Math.max(w, this.cellMinWidth)}px`;
+          colEl.style.removeProperty('min-width');
+        } else {
+          colEl.style.removeProperty('width');
+          colEl.style.setProperty('min-width', `${this.cellMinWidth}px`);
+        }
+        colEl = colEl.nextSibling as HTMLElement | null;
+      }
+    }
+    return true;
+  }
+}
+
 export const ResizableTable = Table.extend({
+  addOptions() {
+    const base = this.parent?.();
+    return {
+      HTMLAttributes: base?.HTMLAttributes ?? {},
+      resizable: base?.resizable ?? false,
+      renderWrapper: base?.renderWrapper ?? false,
+      handleWidth: base?.handleWidth ?? 5,
+      cellMinWidth: base?.cellMinWidth ?? 25,
+      lastColumnResizable: base?.lastColumnResizable ?? true,
+      allowTableNodeSelection: base?.allowTableNodeSelection ?? false,
+      View: CleanTableView,
+    };
+  },
   addAttributes() {
     return {
       ...this.parent?.(),

@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { TextSelection } from '@tiptap/pm/state';
+import { closeHistory } from '@tiptap/pm/history';
 import StarterKit from '@tiptap/starter-kit';
 import {
   Color,
@@ -1880,7 +1881,7 @@ export function DocumentEditor({
       });
 
       if (changed) {
-        editor.view.dispatch(tr);
+        editor.view.dispatch(closeHistory(tr));
         schedulePaginate();
       }
     },
@@ -2265,12 +2266,16 @@ export function DocumentEditor({
     };
 
     const onTouchEnd = () => {
-      if (dragging && dragTableNode && Math.abs(lastDelta) >= 3) {
-        const nextWidths = [...dragColWidths];
-        const pairSum = nextWidths[dragColIndex] + nextWidths[dragColIndex + 1];
-        nextWidths[dragColIndex] = Math.round(nextWidths[dragColIndex] + lastDelta);
-        nextWidths[dragColIndex + 1] = pairSum - nextWidths[dragColIndex];
-        applyTableColumnWidths(dragTablePos, dragTableNode, nextWidths);
+      if (dragging && dragTablePos >= 0 && Math.abs(lastDelta) >= 3) {
+        const liveNode = editor.state.doc.nodeAt(dragTablePos);
+        const targetNode = liveNode && liveNode.type.name === 'table' ? liveNode : dragTableNode;
+        if (targetNode) {
+          const nextWidths = [...dragColWidths];
+          const pairSum = nextWidths[dragColIndex] + nextWidths[dragColIndex + 1];
+          nextWidths[dragColIndex] = Math.round(nextWidths[dragColIndex] + lastDelta);
+          nextWidths[dragColIndex + 1] = pairSum - nextWidths[dragColIndex];
+          applyTableColumnWidths(dragTablePos, targetNode, nextWidths);
+        }
       }
       cleanup();
     };

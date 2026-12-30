@@ -248,24 +248,25 @@ jobs:
           </resources>
           EOF
 
-      - name: Configure or generate Android debug signing keystore
+      - name: Configure Android release signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KEYSTORE_PATH="${SIGNING_KEYSTORE:-$HOME/.android/debug.keystore}"
-          KEYTOOL_PASS="${KEYSTORE_PASS:-android}"
-          KEYTOOL_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+          KEYSTORE_PATH="$HOME/.android/my-notes-release.keystore"
+          KEYTOOL_PASS="${KEYSTORE_PASS:-mynotesrelease}"
+          KEYTOOL_ALIAS="${KEY_ALIAS:-mynotes}"
           KEYTOOL_KEY_PASS="${KEY_PASS:-$KEYTOOL_PASS}"
 
           mkdir -p "$(dirname "$KEYSTORE_PATH")"
 
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
-            echo "Using persistent signing keystore from GitHub Secrets at $KEYSTORE_PATH"
-          elif [ ! -f "$KEYSTORE_PATH" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+            echo "USING_PERSISTENT_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from GitHub Secrets."
+          else
             keytool -genkeypair -noprompt \
               -keystore "$KEYSTORE_PATH" \
               -storepass "$KEYTOOL_PASS" \
@@ -274,75 +275,90 @@ jobs:
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            echo "Generated standard Android debug keystore at $KEYSTORE_PATH"
-            echo "Tip: Save a keystore in GitHub Secret ANDROID_KEYSTORE_BASE64 so your SHA-1 stays permanent across builds."
-          else
-            echo "Using existing signing keystore at $KEYSTORE_PATH"
+              -dname "CN=My Notes,O=My Notes,C=IN"
+            echo "USING_PERSISTENT_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret found. Generated a temporary release keystore for this build. Save a permanent keystore in GitHub Secrets so future APK updates install cleanly without signature conflicts and Google Sign-In SHA-1 stays fixed."
           fi
 
           echo "SIGNING_KEYSTORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
           echo "SIGNING_PASS=$KEYTOOL_PASS" >> "$GITHUB_ENV"
           echo "SIGNING_ALIAS=$KEYTOOL_ALIAS" >> "$GITHUB_ENV"
           echo "SIGNING_KEY_PASS=$KEYTOOL_KEY_PASS" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
 
-      - name: Pin APK debug signing to configured keystore
+      - name: Configure APK release signing & version
         run: |
           cat >> android/app/build.gradle << 'EOF'
 
           android {
+              defaultConfig {
+                  versionCode Integer.parseInt(System.getenv("APP_VERSION_CODE") ?: "1")
+                  versionName System.getenv("APP_VERSION_NAME") ?: "1.0.0"
+              }
               signingConfigs {
-                  debug {
-                      storeFile file(System.getenv("SIGNING_KEYSTORE") ?: "${System.properties['user.home']}/.android/debug.keystore")
-                      storePassword System.getenv("SIGNING_PASS") ?: "android"
-                      keyAlias System.getenv("SIGNING_ALIAS") ?: "androiddebugkey"
-                      keyPassword System.getenv("SIGNING_KEY_PASS") ?: "android"
+                  release {
+                      storeFile file(System.getenv("SIGNING_KEYSTORE") ?: "${System.properties['user.home']}/.android/my-notes-release.keystore")
+                      storePassword System.getenv("SIGNING_PASS") ?: "mynotesrelease"
+                      keyAlias System.getenv("SIGNING_ALIAS") ?: "mynotes"
+                      keyPassword System.getenv("SIGNING_KEY_PASS") ?: "mynotesrelease"
+                      enableV1Signing = true
+                      enableV2Signing = true
+                      enableV3Signing = true
                   }
               }
               buildTypes {
-                  debug {
-                      signingConfig signingConfigs.debug
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                      shrinkResources false
+                      debuggable false
                   }
               }
           }
           EOF
 
-      - name: Build installable debug APK
+      - name: Build installable release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Print Android OAuth fingerprints (SHA-1 & SHA-256)
+      - name: Verify APK signature & print OAuth fingerprints (SHA-1 & SHA-256)
         run: |
-          KEYSTORE_PATH="${SIGNING_KEYSTORE:-$HOME/.android/debug.keystore}"
-          KEYSTORE_PASS="${SIGNING_PASS:-android}"
-          KEY_ALIAS="${SIGNING_ALIAS:-androiddebugkey}"
-          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          KEYSTORE_PATH="$SIGNING_KEYSTORE"
+          KEYSTORE_PASS="$SIGNING_PASS"
+          KEY_ALIAS="$SIGNING_ALIAS"
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
 
-          echo "=== Android OAuth Configuration ==="
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK was not generated at $APK_PATH"
+            exit 1
+          fi
+
+          echo "=== Android Release APK Configuration ==="
           echo "Package Name : com.mynotes.litgrammar"
-          echo "Keystore     : $KEYSTORE_PATH"
+          echo "Version      : $APP_VERSION_NAME (code $APP_VERSION_CODE)"
+          echo "Build Type   : release (non-debuggable, v1/v2/v3 signed)"
+          echo "Persistent   : $USING_PERSISTENT_KEYSTORE"
           echo ""
-          echo "--- Keystore Fingerprints ---"
+          echo "--- Keystore Fingerprints (add SHA-1 to Google Cloud Android OAuth) ---"
           keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" \
             | grep -E "SHA1:|SHA256:"
 
           echo ""
           echo "--- Signed APK Verification ---"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ] && [ -f "$APK_PATH" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_PATH" \
-              | grep -iE "SHA-1 digest:|SHA-256 digest:" || true
-          elif [ -f "$APK_PATH" ]; then
-            keytool -printcert -jarfile "$APK_PATH" \
-              | grep -E "SHA1:|SHA256:" || true
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
+          else
+            keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA256:" || true
           fi
 
       - name: Prepare APK artifact
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/My-Notes-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk apk-output/My-Notes-Android.apk
           ls -lh apk-output/My-Notes-Android.apk
 
       - name: Upload Android APK
